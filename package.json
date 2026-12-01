@@ -1,0 +1,11 @@
+{
+  "name": "yobeat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "YoBeat: learn guitar and piano with practical lessons and an AI tutor. Installable offline PWA.",
+  "scripts": {
+    "build": "node build.js",
+    "watch": "node build.js --watch",
+    "start": "node build.js && npx serve public"
+  }
+}

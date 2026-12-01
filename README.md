@@ -1,0 +1,91 @@
+# YoBeat
+
+Learn guitar and piano from your first note. YoBeat is an installable, offline-capable web app (PWA) with practical lessons, real-feel instruments, a tuner, a metronome and an AI tutor.
+
+## Features
+- **Learn:** eight levels for piano and eight for guitar. Lessons start with playing; short notes explain only what you need. Stars for timing.
+- **Practice stage:** full-screen piano and guitar that light up where to play. "Wait for me" and "Keep time" modes.
+- **AI tutor:** writes lessons for any skill, answers questions, plays and shows examples. Lessons can be saved for offline use.
+- **Tools:** tuner (microphone), metronome, chord and scale finder.
+- **Play:** free play on the same instruments.
+- **Me:** progress, saved lessons, Settings, Help, About, Privacy and Terms pages.
+- Works offline after the first visit.
+
+## Project layout
+```
+public/            what gets deployed
+  index.html       the page (splash, views, sheets)
+  app.js           built from src/js (do not edit)
+  sw.js            built from src/sw.js (do not edit)
+  css/             tokens, base, stage (instruments), console (shell), learn, look (theme), shell (splash and pages)
+  icons/           logo.svg and app icons
+  404.html         not-found page
+src/js/            the app code, joined in filename order by build.js
+  000-core         shared constants, saved play settings
+  020-audio        piano, e-piano and guitar sounds (Web Audio)
+  080-tabs         navigation and colour theme
+  100-stage        full-screen piano and guitar
+  110-lessons      practice engine (falling notes, scoring, stars)
+  200-theory       chords, shapes, lesson validation
+  210-curriculum   the 8-level map and built-in lessons
+  215-lessons-extra more built-in lessons
+  220-library      lessons saved for offline (IndexedDB)
+  230-tutor        student profile and tutor client
+  240-learn        Learn screens, lesson sheet, tutor chat, Me
+  250-tools        tuner, metronome, finder
+  260-pages        Settings, Help, About, Privacy, Terms
+  900-init         start-up and splash
+  910-pwa          install and service worker registration
+src/sw.js          service worker template
+netlify/functions/tutor.js   the tutor server function (Groq and Gemini)
+scripts/make-icons.js        regenerates app icons (optional, needs Playwright)
+build.js           build script
+```
+
+## Develop
+```
+node build.js          # build once
+node build.js --watch  # rebuild on change
+npx serve public       # open http://localhost:3000
+```
+After changing any file in `public/` or `src/`, run the build so `app.js` and `sw.js` are refreshed.
+
+## Deploy on Netlify
+1. Push this folder to GitHub and import the repo in Netlify. `netlify.toml` already sets the build command (`node build.js`), publish folder (`public`), functions folder and the `/api/*` redirect.
+2. Site settings > Environment variables: add `GROQ_API_KEY` and/or `GEMINI_API_KEY` (free keys from console.groq.com and aistudio.google.com).
+3. Optional: `GROQ_MODELS`, `GEMINI_MODELS` (comma lists, tried in order), `CHAT_ORDER`, `LESSON_ORDER` (default `groq,gemini`). Free-tier model names change, so check them now and then.
+4. Open `/api/tutor` in the browser to see which providers are configured.
+
+Netlify functions time out at about 10 seconds, so each model call is capped at 8 seconds and the tutor falls back to the next model or provider.
+
+## Before you publish
+- Read the Privacy and Terms pages in `src/js/260-pages.js` and adjust them to your situation and country. Add a contact address if you want one.
+- Change the version in `APP_VERSION` (260-pages.js) when you release.
+
+## Songs
+
+`src/js/270-songs.js` holds the song catalogue (public-domain tunes and originals only; add songs to `SG_SRC`). Each song has sections written in the same note format as lessons plus a chord per bar for the backing band. Perform mode marks every bar (pass mark 70% at levels 1 to 4, 75% at 5 and 6, 80% at 7 and 8; gold 90%) and offers to replay and slow-practise weak bars.
+
+Level exams: each level on the Songs tab has an exam that performs every piece of that level once (no fixes between pieces). Passing every piece at the level pass mark advances the learner's current level and shows a certificate that can be saved as an image. Results are stored in `yobeat-exams`.
+
+Pro levels: songs at level 9 and 10 (Pro I and Pro II) have their own exams with higher pass marks (85% and 88%). Songs may set `bpb` (beats per bar: 3 for 3/4, 6 for 6/8 counted in eighth notes), chords may last a fraction of a beat, and `r:1` is a rest.
+
+Chart songs: a song with a `chart` ({pat, form:[{n, bars}]}) is built from chord names only. Piano plays them in a fixed root-position voicing; no keys light up in Perform mode. A bar like "F|G" splits the bar between two chords.
+
+## Ear training
+Songs tab → Ear training: three practice tests per instrument (Ear basics, Pro I, Pro II). Each mixes interval, chord-quality and chord-progression questions (random keys) with play-it-back phrases on the on-screen piano or guitar (3 replays each). Practice mode shows the answer after each question; exam mode shows it at the end. Best scores are stored in `yobeat-ear`. The Level 9 exam requires Pro I (70%) and Level 10 requires Pro II (80%) after the pieces; the result view and certificate flow account for it. Code: `src/js/275-ear.js`, `LS.ear` hooks in `110-lessons.js`.
+
+## Pro plan completion
+- **Transposition tasks** (inside the Pro I and Pro II checks, now "ear and skills"): a short tune (piano) or chord progression (guitar) in C must be played in another key without hearing it. Pro II uses harder keys.
+- **Write a song** (Songs tab → Ear and skills training; required for the Level 10 exam, 7/10): choose a key, four chords and an eight-note tune, perform it, and get a rubric grade on harmony, melody and performance. Code: `src/js/277-compose.js`.
+- **Ten new Pro pieces** (original): folk-rock, gospel, minor and key-lift charts for both instruments, plus Lamplight Strut (piano ragtime) and Arpeggio Study in A minor (guitar). Level 9 and 10 now have more pieces each.
+- Level 9 exam: pieces + Pro I check (70%). Level 10 exam: pieces + Pro II check (80%) + Write a song (7/10).
+- Microphone scoring is still deferred.
+
+## Academy layer
+- **Ranks and XP** (Newcomer to Maestro): XP for lesson stars, song stars, checkpoints, exams, ear/skills passes, written songs, diplomas and the daily session. Existing progress is back-filled once.
+- **Today's session** (Learn tab): a warm-up (a learned skill with the fewest stars), something new, and a song. Completing all three gives +25 XP.
+- **Unit checkpoints**: after the three skills of a unit, play the last exercise of each in Keep time and earn 2 stars on all three.
+- **Ten-level path**: levels 9 and 10 (Pro) have their own pages (pieces, ear and skills check, Write a song, exam). Diploma markers sit on the path after levels 4, 8 and 10.
+- **Diplomas** (Me tab): Foundation (levels 1-4 exams), Intermediate (5-8), Professional (9-10). Each has a unique ID and a downloadable image. IDs are generated on the device; a public verification service is not built yet. Level certificates now carry an ID too.
+- Code: `src/js/280-academy.js`.

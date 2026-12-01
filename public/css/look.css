@@ -1,0 +1,88 @@
+/* Look: spruce and brass, sheet-music staff lines, realistic piano and guitar. Loaded last so it can restyle everything else. */
+:root {
+  --staff: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='84'%3E%3Cg stroke='%23C8962E' stroke-opacity='.22' stroke-width='1'%3E%3Cpath d='M0 20.5h120M0 30.5h120M0 40.5h120M0 50.5h120M0 60.5h120'/%3E%3C/g%3E%3C/svg%3E");
+  --brass: #DDB252; --brass-d: #A67C28; --wood: #3A1F14;
+}
+h1, .lhero h2, .onb h2, .lvhead h3, .sh-ti h2, .unit h4, .rcard h3 { font-family: var(--font-display); font-optical-sizing: auto; }
+h1 { font-weight: 800; letter-spacing: -0.02em; }
+.panel, .tool, .sheet-card, .unit, .skill { box-shadow: 0 1px 0 rgba(255,255,255,0.05) inset, 0 10px 24px -18px rgba(0,0,0,0.5); }
+
+/* header: brass staff replaces the rainbow strip */
+.strip { height: 14px; border-radius: 0; background: repeating-linear-gradient(to bottom, color-mix(in srgb, var(--brass) 55%, transparent) 0 1px, transparent 1px 3.4px); opacity: 0.8; }
+body.playing .strip { animation: none; }
+.tag { font-style: italic; font-family: var(--font-display); }
+
+/* learn hero: stage at night, staff lines, three notes */
+.lhero { color: #F4EFE0; border-radius: 22px; border: 1px solid #2D443B;
+  background: radial-gradient(380px 200px at 100% 0%, rgba(221,178,82,0.22), transparent 70%), linear-gradient(160deg, #10201A, #0A1410 70%); box-shadow: 0 22px 44px -26px #000; }
+.lhero::after { height: 34px; opacity: 0.9; mask: none; -webkit-mask: none;
+  background: linear-gradient(#0A1410 0 4px, transparent 4px),
+    repeating-linear-gradient(90deg, #F8F4E6 0 15px, #bdb7a2 15px 16px, transparent 16px 17px); border-radius: 0 0 22px 22px; clip-path: inset(0 round 0 0 22px 22px);
+  -webkit-mask: linear-gradient(transparent 0, #000 30%); mask: linear-gradient(transparent 0, #000 30%); opacity: 0.35; }
+.lhero .seg { background: rgba(255,255,255,0.08); }
+.lhero .seg button[aria-pressed="true"] { background: var(--brass); color: #1C1507; }
+.streak { background: rgba(221,178,82,0.14); } .streak svg { fill: var(--brass); }
+.continue { background: linear-gradient(160deg, #E9C46A, #C8962E); color: #1C1507; border-radius: 16px; box-shadow: 0 10px 22px -12px rgba(200,150,46,0.8), 0 -2px 0 rgba(255,255,255,0.35) inset; }
+.cta { background: linear-gradient(#E8C066, #C8962E); border-color: #A67C28; box-shadow: 0 -2px 0 rgba(255,255,255,0.3) inset, 0 6px 14px -8px rgba(166,124,40,0.9); color: #1C1507; }
+
+/* path: note heads on a staff */
+.pring { background: var(--panel); }
+.pnode.done .pring b { color: var(--brass); }
+.pnode.current .pring { box-shadow: 0 0 0 4px color-mix(in srgb, var(--brass) 35%, transparent); }
+
+/* nav dock: dark wood-like bar with brass active key */
+.dock { background: linear-gradient(#1A2B25, #0F1A16); border-color: #2D443B; }
+.dock [aria-selected="true"], .dock .tab[aria-selected="true"] { background: linear-gradient(#E8C066, #C8962E); color: #1C1507; }
+
+/* ---------- PIANO: ivory keys, glossy black keys, felt strip ---------- */
+.pboard:not(.gboard):not(.padgrid) { background: linear-gradient(#050807, #121A17); border-radius: 12px; box-shadow: 0 0 0 3px #1B100B, 0 0 0 4px #4A2A1B, 0 14px 30px -12px #000; }
+.pboard:not(.gboard):not(.padgrid)::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 7px; z-index: 4; pointer-events: none;
+  background: linear-gradient(#7E1F24, #5B1519); box-shadow: 0 5px 9px rgba(0,0,0,0.55); }
+.ptrack { top: 7px; }
+.wk { border-right: 1px solid #A9A28A; border-radius: 0 0 7px 7px; color: #6C6655;
+  background: linear-gradient(180deg, #E9E3D0 0, #FBF8EC 9%, #FFFEF8 55%, #F2EDDA 100%);
+  box-shadow: inset -2px 0 0 rgba(255,255,255,0.9), inset 2px 0 2px rgba(120,110,80,0.18), inset 0 -10px 10px -8px rgba(90,80,50,0.45); transition: transform .05s, background .08s; }
+.wk.down { transform: translateY(2px); box-shadow: inset 0 -3px 6px rgba(0,0,0,0.25); }
+.bk { border-radius: 0 0 6px 6px; background: linear-gradient(180deg, #2B2D2F 0, #0B0C0D 78%, #1B1C1E 100%);
+  box-shadow: 0 6px 6px -2px rgba(0,0,0,0.65), inset 1px 0 0 rgba(255,255,255,0.14), inset -1px 0 0 rgba(0,0,0,0.6), inset 0 -7px 0 #1A1B1D, inset 0 -8px 0 rgba(255,255,255,0.08); }
+.bk::after { content: ""; position: absolute; left: 14%; right: 14%; top: 3%; bottom: 20%; border-radius: 3px 3px 6px 6px; background: linear-gradient(90deg, rgba(255,255,255,0.16), rgba(255,255,255,0.02) 55%, transparent); pointer-events: none; }
+.bk.down { transform: translateY(1px); box-shadow: inset 0 -3px 0 rgba(0,0,0,0.3); }
+
+/* ---------- GUITAR: rosewood neck, nickel frets, pearl inlays, steel and wound strings ---------- */
+.gboard { border-radius: 10px; box-shadow: 0 0 0 3px #1B100B, 0 14px 30px -12px #000;
+  background:
+    repeating-linear-gradient(90deg, rgba(0,0,0,0.0) 0 11px, rgba(0,0,0,0.10) 11px 12px, rgba(0,0,0,0) 12px 23px),
+    repeating-linear-gradient(0deg, rgba(255,255,255,0.025) 0 1px, transparent 1px 4px, rgba(0,0,0,0.12) 4px 5px),
+    linear-gradient(180deg, #4B2A1B, #2C1710 55%, #3A1F14); }
+.gc { border-right: 0; }
+.gc::after { content: ""; position: absolute; right: 0; top: -1px; bottom: -1px; width: 4px; background: linear-gradient(90deg, #6E6E69, #F2F1EA 40%, #A9A8A0 70%, #5C5C58); box-shadow: 1px 0 2px rgba(0,0,0,0.55); z-index: 0; }
+.gc.nut { border-right: 0; box-shadow: inset -11px 0 0 #E9E1C9, inset -12px 0 0 #8A826A, inset -3px 0 0 rgba(0,0,0,0.18); }
+.gc.nut::after { display: none; }
+.gc.dot::before { content: ""; position: absolute; left: 50%; bottom: -9px; margin-left: -9px; width: 18px; height: 18px; border-radius: 50%; z-index: 0;
+  background: radial-gradient(circle at 35% 30%, #FFFFFF 0, #E9E2CC 45%, #A9A187 100%); box-shadow: 0 1px 2px rgba(0,0,0,0.6), inset 0 -1px 2px rgba(0,0,0,0.25); }
+.gc span { color: rgba(255,244,220,0.42); text-shadow: 0 1px 1px rgba(0,0,0,0.6); }
+.grow::before { z-index: 1; height: var(--sw, 2px); background: linear-gradient(180deg, #FDFDFB, #B9BDC2 45%, #6C7075); box-shadow: 0 2px 3px rgba(0,0,0,0.65); }
+.grow.wound::before { background: repeating-linear-gradient(90deg, rgba(60,35,10,0.55) 0 1px, transparent 1px 3px), linear-gradient(180deg, #F2D9A5, #B98A47 45%, #6A4A1E); }
+.gc.down, .gc.mark { background: color-mix(in srgb, var(--vc) 55%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vc) 80%, #fff); }
+.chordcol button { background: linear-gradient(#1D2E28, #12201B); border-color: #365248; box-shadow: 0 -2px 0 rgba(255,255,255,0.05) inset; font-family: var(--font-display); }
+
+/* lesson ribbon (falling notes): staff lines behind the notes */
+.rtrack, .ribbon { background-image: var(--staff); background-size: auto 84px; }
+
+/* practical-first lesson sheet */
+.morex { margin-top: 6px; } .morex summary, .quickcheck summary { cursor: pointer; font-weight: 700; color: var(--muted); padding: 6px 0; }
+.quickcheck { padding-top: 4px; }
+.sh-body .blk:first-of-type { border-color: color-mix(in srgb, var(--brass) 50%, var(--line)); }
+
+.pl-guide .gc.inkey { background: rgba(255,255,255,0.035); }
+.lhero::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 100px; background: var(--staff) 0 8px repeat-x; opacity: 0.9; pointer-events: none;
+  -webkit-mask: linear-gradient(to left, #000, transparent 75%); mask: linear-gradient(to left, #000, transparent 75%); }
+.lhero > * { position: relative; }
+
+/* layout: dock stays at the bottom of short pages; two instrument cards */
+.app { min-height: calc(100vh - 60px); min-height: calc(100dvh - 60px); }
+.dock { margin-top: auto; }
+.launch { grid-template-columns: repeat(2, 1fr); }
+body { padding-bottom: 0; }
+.app { min-height: calc(100vh - 20px); min-height: calc(100dvh - 20px); }
+.tutor-fab { bottom: calc(env(safe-area-inset-bottom, 0px) + 100px); }

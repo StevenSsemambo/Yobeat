@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>YoBeat: learn guitar and piano</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Learn guitar and piano from your first note with practical lessons and an AI tutor. Works offline.">
+<meta name="theme-color" content="#E6ECE6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B1411" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="YoBeat">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700;9..144,800&family=Figtree:wght@400;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/stage.css">
+<link rel="stylesheet" href="css/console.css">
+<link rel="stylesheet" href="css/learn.css">
+<link rel="stylesheet" href="css/look.css">
+<link rel="stylesheet" href="css/shell.css">
+</head>
+<body>
+<script>window.__splashT0 = Date.now();</script>
+<div class="splash" id="splash" role="status" aria-label="Loading YoBeat">
+  <div class="sp-staff" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <svg class="sp-logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="b_logo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F0CC78"/><stop offset="1" stop-color="#C08A25"/></linearGradient></defs><path d="M32 6.5C46 6.5 55 13 54 25.5 53 40 41.5 54 32 59.5 22.5 54 11 40 10 25.5 9 13 18 6.5 32 6.5Z" fill="url(#b_logo)"/><path d="M15.5 14.5C19 10.5 25 8.7 32 8.7" fill="none" stroke="#fff" stroke-opacity=".38" stroke-width="2" stroke-linecap="round"/><g fill="none" stroke="#0B1411" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22.5 19.5 32 34 41.5 19.5"/><path d="M32 34V47"/></g><circle cx="22.5" cy="19.5" r="3.6" fill="#0B1411"/><circle cx="41.5" cy="19.5" r="3.6" fill="#0B1411"/><g fill="none" stroke="#0B1411" stroke-width="2" stroke-linecap="round" stroke-opacity=".55"><path d="M44.6 34.2c2 1.6 2 4.4 0 6"/><path d="M47.6 32c3 2.6 3 7.4 0 10"/></g></svg>
+  <h1 class="sp-name">YoBeat</h1>
+  <p class="sp-tag">Learn guitar and piano</p>
+  <div class="sp-bar" aria-hidden="true"><i></i></div>
+</div>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="b_logo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F0CC78"/><stop offset="1" stop-color="#C08A25"/></linearGradient></defs><path d="M32 6.5C46 6.5 55 13 54 25.5 53 40 41.5 54 32 59.5 22.5 54 11 40 10 25.5 9 13 18 6.5 32 6.5Z" fill="url(#b_logo)"/><path d="M15.5 14.5C19 10.5 25 8.7 32 8.7" fill="none" stroke="#fff" stroke-opacity=".38" stroke-width="2" stroke-linecap="round"/><g fill="none" stroke="#0B1411" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22.5 19.5 32 34 41.5 19.5"/><path d="M32 34V47"/></g><circle cx="22.5" cy="19.5" r="3.6" fill="#0B1411"/><circle cx="41.5" cy="19.5" r="3.6" fill="#0B1411"/><g fill="none" stroke="#0B1411" stroke-width="2" stroke-linecap="round" stroke-opacity=".55"><path d="M44.6 34.2c2 1.6 2 4.4 0 6"/><path d="M47.6 32c3 2.6 3 7.4 0 10"/></g></svg>
+      <div><h1>YoBeat</h1><span class="tag">Learn guitar and piano</span></div>
+    </div>
+  </header>
+  <div class="strip" aria-hidden="true"></div>
+
+  <div class="view" id="view-learn" role="tabpanel" aria-label="Learn">
+    <section class="panel onb" id="lrn-onb" hidden>
+      <h2>Let's find your starting point</h2>
+      <label class="lbl" for="onb-name">What should I call you?</label>
+      <input id="onb-name" class="txt" maxlength="20" placeholder="Your name (optional)" autocomplete="given-name">
+      <span class="lbl">What do you want to learn first?</span>
+      <div class="chips" id="onb-inst" role="group" aria-label="Instrument"></div>
+      <span class="lbl">How much have you played?</span>
+      <div class="chips" id="onb-exp" role="group" aria-label="Experience"></div>
+      <button class="cta big" id="onb-go">Start learning</button>
+    </section>
+    <section class="lhero" id="lrn-hero">
+      <div class="lh-top">
+        <div><h2 id="lrn-hi">Welcome</h2><p id="lrn-sub"></p></div>
+        <div class="streak" title="Days in a row you practised"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 4 5 6 5 11a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-4-1-6 1-10z"/></svg><b id="lrn-streak-n">0</b><small>day streak</small></div>
+      </div>
+      <div class="rank" id="lrn-rank" aria-label="Rank"></div>
+      <div class="seg" id="lrn-inst" role="group" aria-label="Instrument"><button data-i="piano" aria-pressed="true">Piano</button><button data-i="guitar" aria-pressed="false">Guitar</button></div>
+      <button class="continue" id="lrn-continue" hidden><span class="ck" id="lrn-cont-k"></span><strong id="lrn-cont-t"></strong><small id="lrn-cont-g"></small><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l8 7-8 7"/></svg></button>
+    </section>
+    <section class="panel today" id="lrn-today" aria-label="Today's session" hidden></section>
+    <section class="panel pathpanel" aria-label="Your path"><span class="lbl">Your path</span><div class="path" id="lrn-path"></div></section>
+    <div class="lvl" id="lrn-level"></div>
+  </div>
+
+  <div class="view" id="view-tools" role="tabpanel" aria-label="Tools" hidden>
+    <section class="panel tool" id="tool-tuner" aria-label="Tuner">
+      <div class="trow"><h3>Tuner</h3><div class="seg small" id="tn-mode" role="group" aria-label="Tuner mode"><button data-m="guitar" aria-pressed="true">Guitar</button><button data-m="any" aria-pressed="false">Any note</button></div></div>
+      <div class="tuner" aria-live="polite">
+        <div class="tn-note" id="tn-note">&ndash;</div>
+        <div class="tn-hz" id="tn-hz">Tap Start, then play a note</div>
+        <div class="tn-meter" aria-hidden="true"><span class="tick"></span><span class="mid"></span><i id="tn-needle"></i></div>
+        <div class="tn-state" id="tn-state"></div>
+      </div>
+      <div class="tn-strings" id="tn-strings" aria-label="Guitar strings, tap to hear"></div>
+      <button class="cta big" id="tn-btn" aria-pressed="false">Start tuner</button>
+      <p class="hint" id="tn-msg" role="status"></p>
+    </section>
+    <section class="panel tool" id="tool-met" aria-label="Metronome">
+      <h3>Metronome</h3>
+      <div class="mt-row"><button class="step-btn" id="mt-down" aria-label="Slower">&minus;</button><div class="mt-bpm"><b id="mt-bpm">90</b><span>BPM</span></div><button class="step-btn" id="mt-up" aria-label="Faster">+</button></div>
+      <input type="range" id="mt-range" min="30" max="240" value="90" aria-label="Metronome tempo">
+      <div class="mt-dots" id="mt-dots" aria-hidden="true"></div>
+      <div class="chips" id="mt-beats" role="group" aria-label="Beats per bar"></div>
+      <div class="chips"><button class="cta" id="mt-go" aria-pressed="false">Start</button><button class="chip" id="mt-tap">Tap tempo</button></div>
+    </section>
+    <section class="panel tool" id="tool-find" aria-label="Chord and scale finder">
+      <div class="trow"><h3>Chord and scale finder</h3></div>
+      <div class="frow"><select id="fd-root" aria-label="Root note"></select><select id="fd-type" aria-label="Chord or scale"></select><button class="chip" id="fd-hear">Hear</button></div>
+      <p class="fd-title" id="fd-title"></p>
+      <p class="fnotes" id="fd-notes"></p>
+      <div class="minikeys" id="fd-keys" aria-hidden="true"></div>
+      <div class="neck" id="fd-neck" aria-hidden="true"></div>
+      <p class="hint" id="fd-neckcap"></p>
+    </section>
+  </div>
+
+  <div class="view" id="view-songs" role="tabpanel" aria-label="Songs" hidden>
+    <section class="lhero">
+      <div class="lh-top"><div><h2>Songs</h2><p id="sg-sub"></p></div></div>
+      <div class="chips" id="sg-inst" role="group" aria-label="Instrument" style="margin-top:12px"></div>
+    </section>
+    <div class="sg-list" id="sg-list"></div>
+  </div>
+
+  <div class="view" id="view-me" role="tabpanel" aria-label="Me" hidden>
+    <section class="panel mecard" aria-label="Your profile">
+      <svg class="me-logo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="b_logo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F0CC78"/><stop offset="1" stop-color="#C08A25"/></linearGradient></defs><path d="M32 6.5C46 6.5 55 13 54 25.5 53 40 41.5 54 32 59.5 22.5 54 11 40 10 25.5 9 13 18 6.5 32 6.5Z" fill="url(#b_logo)"/><path d="M15.5 14.5C19 10.5 25 8.7 32 8.7" fill="none" stroke="#fff" stroke-opacity=".38" stroke-width="2" stroke-linecap="round"/><g fill="none" stroke="#0B1411" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22.5 19.5 32 34 41.5 19.5"/><path d="M32 34V47"/></g><circle cx="22.5" cy="19.5" r="3.6" fill="#0B1411"/><circle cx="41.5" cy="19.5" r="3.6" fill="#0B1411"/><g fill="none" stroke="#0B1411" stroke-width="2" stroke-linecap="round" stroke-opacity=".55"><path d="M44.6 34.2c2 1.6 2 4.4 0 6"/><path d="M47.6 32c3 2.6 3 7.4 0 10"/></g></svg>
+      <div class="me-who"><strong id="me-name">Learner</strong><small id="me-sub"></small></div>
+      <button class="mini" data-page="settings">Edit</button>
+    </section>
+    <section class="panel" aria-label="Progress">
+      <span class="lbl">Your progress</span>
+      <div class="mprog" id="me-prog"></div>
+      <p class="hint" id="me-stats"></p>
+    </section>
+    <section class="panel" aria-label="Awards">
+      <span class="lbl">Diplomas and awards</span>
+      <div id="me-awards"></div>
+    </section>
+    <section class="panel" aria-label="Saved lessons">
+      <div class="lbhead"><span class="lbl">Saved for offline</span><small id="me-lib-n"></small></div>
+      <div id="me-lib"></div>
+    </section>
+    <section class="panel menu" aria-label="More">
+      <button class="menurow" data-page="settings"><span>Settings</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      <button class="menurow" data-page="help"><span>Help and how it works</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      <button class="menurow" data-page="about"><span>About YoBeat</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      <button class="menurow" data-page="privacy"><span>Privacy</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      <button class="menurow" data-page="terms"><span>Terms of use</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    </section>
+    <section class="panel" aria-label="Connection">
+      <span class="lbl">Connection</span>
+      <p class="hint" style="margin-top:6px">You are <b id="me-net">online</b>. Built-in and saved lessons, the instruments, the tuner and the metronome work with no internet. The tutor chat and new lessons need it.</p>
+    </section>
+    <section class="panel" id="install-panel" aria-label="Install">
+      <span class="lbl" style="display:block">Install the app</span>
+      <div class="chips" style="margin-top:8px"><button class="chip cta" id="install-btn" hidden>Install YoBeat</button></div>
+      <p class="hint" id="install-msg">On iPhone: tap Share, then Add to Home Screen. On Android or desktop Chrome: use the browser menu, then Install app.</p>
+    </section>
+  </div>
+
+  <div class="view" id="view-play" role="tabpanel" aria-label="Play" hidden>
+    <section class="panel" aria-label="Choose an instrument">
+      <span class="lbl" style="display:block">Free play</span>
+      <div class="launch" id="launch">
+        <button class="lcard" data-inst="piano" style="--vc: var(--c-keys)"><div class="lart piano"></div>Piano<small>Keys, any sound</small></button>
+        <button class="lcard" data-inst="guitar"><div class="lart guitar"></div>Guitar<small>Frets, strum and chords</small></button>
+      </div>
+      <p class="hint" style="margin-top:12px">Opens full screen. Turn your phone sideways to see the whole instrument. Lessons from the Learn tab use the same instruments and light up where to play.</p>
+    </section>
+  </div>
+
+  <div class="dock">
+    <div class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab" role="tab" id="tab-learn" data-view="learn" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l9-5 9 5-9 5-9-5z"/><path d="M7 12v4c0 1.5 2.2 3 5 3s5-1.5 5-3v-4"/></svg><span>Learn</span></button>
+      <button class="tab" role="tab" id="tab-songs" data-view="songs" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg><span>Songs</span></button>
+      <button class="tab" role="tab" id="tab-play" data-view="play" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M9 5v14M15 5v14"/></svg><span>Play</span></button>
+      <button class="tab" role="tab" id="tab-tools" data-view="tools" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 13l4-5M12 3v2"/></svg><span>Tools</span></button>
+      <button class="tab" role="tab" id="tab-me" data-view="me" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1-4 4-6 8-6s7 2 8 6"/></svg><span>Me</span></button>
+    </div>
+  </div>
+
+  <button class="tutor-fab" id="tutor-fab" aria-label="Ask your tutor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M9 10h6"/></svg><span>Ask tutor</span></button>
+
+  <div class="sheet" id="lesson-sheet" role="dialog" aria-modal="true" aria-label="Lesson" hidden>
+    <div class="sheet-card">
+      <header class="sh-head">
+        <button class="sh-back" id="sh-close" aria-label="Close lesson"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="sh-ti"><small id="sh-meta"></small><h2 id="sh-title"></h2></div>
+        <button class="chip small" id="sh-save" hidden aria-pressed="false">Save for offline</button>
+      </header>
+      <div class="sh-body" id="sh-body"></div>
+      <footer class="sh-foot"><button class="chip" id="sh-ask">Ask tutor</button><button class="cta big" id="sh-practice">Practise</button></footer>
+    </div>
+  </div>
+
+  <div class="sheet" id="song-sheet" role="dialog" aria-modal="true" aria-label="Song" hidden>
+    <div class="sheet-card">
+      <header class="sh-head">
+        <button class="sh-back" id="sg-close" aria-label="Close song"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="sh-ti"><small id="sg-meta"></small><h2 id="sg-title"></h2></div>
+      </header>
+      <div class="sh-body" id="sg-body"></div>
+      <footer class="sh-foot"><button class="chip" id="sg-listen">Listen</button><button class="cta big" id="sg-play">Perform</button></footer>
+    </div>
+  </div>
+
+  <div class="sheet" id="ear-sheet" role="dialog" aria-modal="true" aria-label="Ear training" hidden>
+    <div class="sheet-card">
+      <header class="sh-head">
+        <button class="sh-back" id="ear-close" aria-label="Close ear training"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="sh-ti"><small id="ear-meta"></small><h2 id="ear-title"></h2></div>
+      </header>
+      <div class="sh-body" id="ear-body"></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="pg-sheet" role="dialog" aria-modal="true" aria-label="Page" hidden>
+    <div class="sheet-card">
+      <header class="sh-head">
+        <button class="sh-back" id="pg-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="sh-ti"><h2 id="pg-title"></h2></div>
+      </header>
+      <div class="sh-body page" id="pg-body"></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="tutor-sheet" role="dialog" aria-modal="true" aria-label="Your tutor" hidden>
+    <div class="sheet-card tt">
+      <header class="sh-head">
+        <div class="tt-av" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg></div>
+        <div class="sh-ti"><h2>Your tutor</h2><small id="tt-status">Online</small></div>
+        <button class="chip small" id="tt-close">Close</button>
+      </header>
+      <div class="tt-log" id="tt-log" aria-live="polite"></div>
+      <div class="tt-quick" id="tt-quick"></div>
+      <form class="tt-form" id="tt-form"><input id="tt-input" class="txt" maxlength="400" autocomplete="off" placeholder="Ask anything about your lesson" aria-label="Message to your tutor"><button class="cta" id="tt-send" type="submit">Send</button></form>
+    </div>
+  </div>
+  <div class="app-toast" id="app-toast" role="status"></div>
+</div>
+
+<section class="stage" id="stage" hidden role="dialog" aria-label="Instrument">
+      <div class="lessonbar" id="ls-bar" hidden>
+        <button class="tb" id="ls-exit" aria-label="Leave lesson">&#8592;</button>
+        <div class="lstitle"><strong id="ls-title"></strong><span id="ls-prog"></span></div>
+        <span class="sp"></span>
+        <div class="chips" id="ls-mode" role="group" aria-label="Practice style"></div>
+        <button class="tb" id="ls-hear">Hear it</button>
+        <button class="tb primary" id="ls-start">Start</button>
+      </div>
+      <div class="ribbon" id="ls-ribbon" hidden>
+        <div class="rtrack" id="ls-track"></div>
+        <div class="hitline" id="ls-hit"></div>
+        <div class="fb" id="ls-fb"></div>
+        <div class="count" id="ls-count"></div>
+      </div>
+      <div class="tbar">
+        <button class="tb" id="pl-back" aria-label="Back">&#8592;</button>
+        <div class="chips" id="pl-mode" role="group" aria-label="Instrument"></div>
+        <span class="sp"></span>
+        <select id="pl-sound" aria-label="Sound"></select>
+        <button class="tb" id="pl-more" aria-expanded="false" aria-label="Options">&#8943;</button>
+      </div>
+      <div class="pop" id="pl-pop" hidden>
+        <div class="row" id="pl-opts"></div>
+        <p id="pl-help"></p>
+      </div>
+      <div class="snav" id="pl-nav">
+        <button class="arrow" id="pl-left" aria-label="Lower">&#9664;</button>
+        <div class="pstrip" id="pl-strip" aria-label="Keyboard range"><div class="pwin" id="pl-win"></div></div>
+        <div class="gtitle" id="pl-gtitle" hidden></div>
+        <button class="arrow" id="pl-right" aria-label="Higher">&#9654;</button>
+      </div>
+      <div class="sbody">
+        <div class="pboard" id="pl-board"></div>
+        <div class="chordcol" id="pl-chords" hidden role="group" aria-label="Guitar chords"></div>
+      </div>
+      <div class="results" id="ls-res" hidden>
+        <div class="rcard">
+          <div class="stars" id="ls-stars"></div>
+          <h3 id="ls-rt"></h3>
+          <p id="ls-rs"></p>
+          <p class="coach" id="ls-coach"></p>
+          <div class="row"><button class="tb" id="ls-retry">Try again</button><button class="tb primary" id="ls-next" hidden>Next</button><button class="tb" id="ls-done">Done</button></div>
+        </div>
+      </div>
+      <div class="toast" id="pl-toast" role="status"></div>
+    </section>
+<script src="app.js"></script>
+</body>
+</html>

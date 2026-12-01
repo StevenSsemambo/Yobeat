@@ -1,0 +1,128 @@
+  /* ---------- Audio: piano, electric piano and guitar sounds made in the browser (works offline) ---------- */
+  var ctx = null, master = null, noiseBuf = null, keysBus = null, cur = null, hv = 1;
+
+  function initAudio() {
+    if (ctx) { if (ctx.state === "suspended") ctx.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    ctx = new AC();
+    var comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -10; comp.ratio.value = 6;
+    master = ctx.createGain();
+    master.gain.value = state.master;
+    master.connect(comp);
+    comp.connect(ctx.destination);
+    keysBus = ctx.createGain();
+    keysBus.gain.value = 1;
+    keysBus.connect(master);
+    noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    var d = noiseBuf.getChannelData(0);
+    for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    if (ctx.state === "suspended") ctx.resume();
+  }
+  function setMaster(v) {
+    state.master = Math.max(0.1, Math.min(1, v));
+    if (master) master.gain.value = state.master;
+    save();
+  }
+
+  function noise(t, dur, type, freq, q, peak, decay) {
+    var s = ctx.createBufferSource();
+    s.buffer = noiseBuf;
+    var f = ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = freq; f.Q.value = q;
+    var g = ctx.createGain();
+    g.gain.setValueAtTime(peak * hv, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + decay);
+    s.connect(f); f.connect(g); g.connect(cur);
+    s.start(t, Math.random() * 0.5);
+    s.stop(t + dur);
+  }
+
+  function midiFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+  /* Plucked strings (Karplus-Strong). Each step averages a sample with the next one, so the loop is
+     N - 0.5 samples long. The buffer is generated at a sample rate that makes that exactly one
+     period of the note, so the pitch is exact; playback resamples. */
+  var ksCache = {};
+  function ksBuffer(f, damp, seconds, pluckPos) {
+    var key = Math.round(f * 100) + ":" + damp + ":" + seconds + ":" + pluckPos;
+    if (ksCache[key]) return ksCache[key];
+    var N = Math.max(2, Math.round(44100 / f + 0.5));
+    var sr = f * (N - 0.5);
+    var n = Math.round(sr * seconds);
+    var buf = ctx.createBuffer(1, n, sr);
+    var d = buf.getChannelData(0);
+    var line = new Float32Array(N), seed = 22695477 + N, i;
+    for (i = 0; i < N; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      line[i] = (seed / 4294967296) * 2 - 1;
+    }
+    if (pluckPos > 0) {
+      var k = Math.max(1, Math.round(N * pluckPos)), tmp = new Float32Array(N);
+      for (i = 0; i < N; i++) tmp[i] = line[i] - line[(i + k) % N];
+      line = tmp;
+    }
+    for (i = 0; i < n; i++) {
+      var idx = i % N, nxt = (idx + 1) % N, y = line[idx];
+      d[i] = y;
+      line[idx] = damp * 0.5 * (y + line[nxt]);
+    }
+    ksCache[key] = buf;
+    return buf;
+  }
+
+  var INSTR = {
+    piano: function (f, t, len) {
+      var tau = Math.max(0.7, Math.min(3.2, 3.2 - 0.55 * Math.log(f / 110) / Math.LN2));
+      var dur = Math.min(3, 0.6 + len * 1.4 + tau * 0.45);
+      var top = Math.min(8, Math.max(3, Math.floor(7000 / f)));
+      for (var n = 1; n <= top; n++) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = "sine";
+        o.frequency.value = f * n * Math.sqrt(1 + 0.0004 * n * n);
+        var a = (n % 2 === 0 ? 0.7 : 1) / Math.pow(n, 1.2) * 0.5;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(a, t + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + dur / (1 + 0.55 * (n - 1)));
+        o.connect(g); g.connect(cur);
+        o.start(t); o.stop(t + dur + 0.05);
+      }
+      noise(t, 0.06, "bandpass", Math.min(4000, f * 6), 1.2, 0.07, 0.03);
+    },
+    guitar: function (f, t, len) {
+      var buf = ksBuffer(f, 0.9972, 1.8, 0.14);
+      var src = ctx.createBufferSource(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
+      src.buffer = buf;
+      lp.type = "lowpass"; lp.frequency.value = 3600; lp.Q.value = 0.7;
+      var hold = Math.max(0.45, len * 2);
+      g.gain.setValueAtTime(0.9, t);
+      g.gain.setValueAtTime(0.9, t + hold);
+      g.gain.exponentialRampToValueAtTime(0.001, t + hold + 0.5);
+      src.connect(lp); lp.connect(g); g.connect(cur);
+      src.start(t); src.stop(t + hold + 0.55);
+    },
+    keys: function (f, t, len) {
+      var c = ctx.createOscillator(), m = ctx.createOscillator(), mg = ctx.createGain(), g = ctx.createGain();
+      c.type = "sine"; c.frequency.value = f;
+      m.type = "sine"; m.frequency.value = f;
+      mg.gain.setValueAtTime(f * 2.4, t);
+      mg.gain.exponentialRampToValueAtTime(f * 0.12, t + 0.55);
+      m.connect(mg); mg.connect(c.frequency);
+      var dur = Math.min(2.6, 0.8 + len * 1.5);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.6, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      c.connect(g); g.connect(cur);
+      c.start(t); m.start(t); c.stop(t + dur + 0.05); m.stop(t + dur + 0.05);
+    }
+  };
+
+  /* One played note through the chosen sound, at a given loudness. */
+  function playMidi(m, t, len, vel) {
+    if (!ctx || !keysBus) return;
+    var g = ctx.createGain();
+    g.gain.value = typeof vel === "number" ? vel : 0.8;
+    g.connect(keysBus);
+    cur = g;
+    (INSTR[state.inst.keys] || INSTR.piano)(midiFreq(m), t, len);
+  }

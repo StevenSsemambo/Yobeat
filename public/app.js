@@ -1,0 +1,4197 @@
+(function () {
+/* ==== 000-core.js ==== */
+  /* ---------- Core: shared constants and the small saved play state ---------- */
+  var NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  var SCALES = { major: { name: "Major", per: 7, iv: [0, 2, 4, 5, 7, 9, 11, 12] } };
+  var INSTS = { keys: [["piano", "Piano"], ["keys", "E-piano"], ["guitar", "Guitar"]] };
+  function pickInst(v) {
+    return INSTS.keys.some(function (x) { return x[0] === v; }) ? v : "piano";
+  }
+
+  /* state.inst.keys: the sound used for playing. state.root and scale drive the "key guide" on the stage (C major). */
+  var state = { inst: { keys: "piano" }, master: 0.85, vol: { keys: 0.85 }, root: 0, scale: "major" };
+  var STATE_KEY = "yobeat-play";
+  function save() {
+    try { localStorage.setItem(STATE_KEY, JSON.stringify({ inst: state.inst.keys, master: state.master })); } catch (e) {}
+  }
+  function load() {
+    try {
+      var s = JSON.parse(localStorage.getItem(STATE_KEY) || "null");
+      if (!s) return;
+      state.inst.keys = pickInst(s.inst);
+      if (typeof s.master === "number" && s.master >= 0.1 && s.master <= 1) state.master = s.master;
+    } catch (e) {}
+  }
+
+/* ==== 020-audio.js ==== */
+  /* ---------- Audio: piano, electric piano and guitar sounds made in the browser (works offline) ---------- */
+  var ctx = null, master = null, noiseBuf = null, keysBus = null, cur = null, hv = 1;
+
+  function initAudio() {
+    if (ctx) { if (ctx.state === "suspended") ctx.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    ctx = new AC();
+    var comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -10; comp.ratio.value = 6;
+    master = ctx.createGain();
+    master.gain.value = state.master;
+    master.connect(comp);
+    comp.connect(ctx.destination);
+    keysBus = ctx.createGain();
+    keysBus.gain.value = 1;
+    keysBus.connect(master);
+    noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    var d = noiseBuf.getChannelData(0);
+    for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    if (ctx.state === "suspended") ctx.resume();
+  }
+  function setMaster(v) {
+    state.master = Math.max(0.1, Math.min(1, v));
+    if (master) master.gain.value = state.master;
+    save();
+  }
+
+  function noise(t, dur, type, freq, q, peak, decay) {
+    var s = ctx.createBufferSource();
+    s.buffer = noiseBuf;
+    var f = ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = freq; f.Q.value = q;
+    var g = ctx.createGain();
+    g.gain.setValueAtTime(peak * hv, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + decay);
+    s.connect(f); f.connect(g); g.connect(cur);
+    s.start(t, Math.random() * 0.5);
+    s.stop(t + dur);
+  }
+
+  function midiFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+  /* Plucked strings (Karplus-Strong). Each step averages a sample with the next one, so the loop is
+     N - 0.5 samples long. The buffer is generated at a sample rate that makes that exactly one
+     period of the note, so the pitch is exact; playback resamples. */
+  var ksCache = {};
+  function ksBuffer(f, damp, seconds, pluckPos) {
+    var key = Math.round(f * 100) + ":" + damp + ":" + seconds + ":" + pluckPos;
+    if (ksCache[key]) return ksCache[key];
+    var N = Math.max(2, Math.round(44100 / f + 0.5));
+    var sr = f * (N - 0.5);
+    var n = Math.round(sr * seconds);
+    var buf = ctx.createBuffer(1, n, sr);
+    var d = buf.getChannelData(0);
+    var line = new Float32Array(N), seed = 22695477 + N, i;
+    for (i = 0; i < N; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      line[i] = (seed / 4294967296) * 2 - 1;
+    }
+    if (pluckPos > 0) {
+      var k = Math.max(1, Math.round(N * pluckPos)), tmp = new Float32Array(N);
+      for (i = 0; i < N; i++) tmp[i] = line[i] - line[(i + k) % N];
+      line = tmp;
+    }
+    for (i = 0; i < n; i++) {
+      var idx = i % N, nxt = (idx + 1) % N, y = line[idx];
+      d[i] = y;
+      line[idx] = damp * 0.5 * (y + line[nxt]);
+    }
+    ksCache[key] = buf;
+    return buf;
+  }
+
+  var INSTR = {
+    piano: function (f, t, len) {
+      var tau = Math.max(0.7, Math.min(3.2, 3.2 - 0.55 * Math.log(f / 110) / Math.LN2));
+      var dur = Math.min(3, 0.6 + len * 1.4 + tau * 0.45);
+      var top = Math.min(8, Math.max(3, Math.floor(7000 / f)));
+      for (var n = 1; n <= top; n++) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = "sine";
+        o.frequency.value = f * n * Math.sqrt(1 + 0.0004 * n * n);
+        var a = (n % 2 === 0 ? 0.7 : 1) / Math.pow(n, 1.2) * 0.5;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(a, t + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + dur / (1 + 0.55 * (n - 1)));
+        o.connect(g); g.connect(cur);
+        o.start(t); o.stop(t + dur + 0.05);
+      }
+      noise(t, 0.06, "bandpass", Math.min(4000, f * 6), 1.2, 0.07, 0.03);
+    },
+    guitar: function (f, t, len) {
+      var buf = ksBuffer(f, 0.9972, 1.8, 0.14);
+      var src = ctx.createBufferSource(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
+      src.buffer = buf;
+      lp.type = "lowpass"; lp.frequency.value = 3600; lp.Q.value = 0.7;
+      var hold = Math.max(0.45, len * 2);
+      g.gain.setValueAtTime(0.9, t);
+      g.gain.setValueAtTime(0.9, t + hold);
+      g.gain.exponentialRampToValueAtTime(0.001, t + hold + 0.5);
+      src.connect(lp); lp.connect(g); g.connect(cur);
+      src.start(t); src.stop(t + hold + 0.55);
+    },
+    keys: function (f, t, len) {
+      var c = ctx.createOscillator(), m = ctx.createOscillator(), mg = ctx.createGain(), g = ctx.createGain();
+      c.type = "sine"; c.frequency.value = f;
+      m.type = "sine"; m.frequency.value = f;
+      mg.gain.setValueAtTime(f * 2.4, t);
+      mg.gain.exponentialRampToValueAtTime(f * 0.12, t + 0.55);
+      m.connect(mg); mg.connect(c.frequency);
+      var dur = Math.min(2.6, 0.8 + len * 1.5);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.6, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      c.connect(g); g.connect(cur);
+      c.start(t); m.start(t); c.stop(t + dur + 0.05); m.stop(t + dur + 0.05);
+    }
+  };
+
+  /* One played note through the chosen sound, at a given loudness. */
+  function playMidi(m, t, len, vel) {
+    if (!ctx || !keysBus) return;
+    var g = ctx.createGain();
+    g.gain.value = typeof vel === "number" ? vel : 0.8;
+    g.connect(keysBus);
+    cur = g;
+    (INSTR[state.inst.keys] || INSTR.piano)(midiFreq(m), t, len);
+  }
+
+/* ==== 080-tabs.js ==== */
+  /* ---------- Navigation (Learn, Play, Tools, Me) and the colour theme ---------- */
+  var VIEWS = ["learn", "songs", "play", "tools", "me"];
+  function showView(name) {
+    if (VIEWS.indexOf(name) < 0) name = "learn";
+    VIEWS.forEach(function (v) {
+      document.getElementById("view-" + v).hidden = v !== name;
+      document.getElementById("tab-" + v).setAttribute("aria-selected", v === name ? "true" : "false");
+    });
+    document.body.setAttribute("data-view", name);
+    try { window.scrollTo(0, 0); } catch (e) {}
+  }
+  VIEWS.forEach(function (g) {
+    document.getElementById("tab-" + g).addEventListener("click", function () { showView(g); });
+  });
+
+  var THEME_KEY = "yobeat-theme", THEMES = ["", "light", "dark"], THEME_LABELS = ["Auto", "Light", "Dark"];
+  function themeGet() {
+    try { return Math.max(0, THEMES.indexOf(localStorage.getItem(THEME_KEY) || "")); } catch (e) { return 0; }
+  }
+  function themeSet(i) {
+    var root = document.documentElement;
+    if (THEMES[i]) root.setAttribute("data-theme", THEMES[i]); else root.removeAttribute("data-theme");
+    try { localStorage.setItem(THEME_KEY, THEMES[i]); } catch (e) {}
+  }
+  themeSet(themeGet());
+
+/* ==== 100-stage.js ==== */
+  /* ---------- Stage: full-screen piano and guitar, used for free play and for lessons ---------- */
+  var PL = { mode: "piano", open: false, guide: true, names: true, sustain: false, chords: false,
+    start: 14, vis: 8, fret: 0, built: false, touches: {}, kw: 40 };
+  var P_LO = 36, N_WHITE = 36, WSEM = [0, 2, 4, 5, 7, 9, 11];
+  var G_LOW = [40, 45, 50, 55, 59, 64];          /* open strings, low E to high e */
+  var G_MAX = 16, G_VIS = 8;
+  var G_CHORDS = [["Am", [-1, 0, 2, 2, 1, 0]], ["C", [-1, 3, 2, 0, 1, 0]], ["Bm", [-1, 2, 4, 4, 3, 2]], ["E", [0, 2, 2, 1, 0, 0]],
+    ["Dm", [-1, -1, 0, 2, 3, 1]], ["F", [1, 3, 3, 2, 1, 1]], ["Em", [0, 2, 2, 0, 0, 0]], ["G", [3, 2, 0, 0, 0, 3]], ["D", [-1, -1, 0, 2, 3, 2]], ["A", [-1, 0, 2, 2, 2, 0]]];
+  var PL_HELP = {
+    piano: "Tap or slide across the keys. Hit lower on a key for a louder note. Use the strip to jump between octaves.",
+    guitar: "Tap frets, or drag across the strings to strum. Tap a chord on the right to strum it."
+  };
+  var plEl = {}, plKeys = {}, plModeChips = {}, plOpt = {}, plFs = false, plToastT = null;
+  function plClamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function whiteMidi(i) { return P_LO + 12 * Math.floor(i / 7) + WSEM[i % 7]; }
+  function hasBlack(i) { return i < N_WHITE - 1 && [0, 1, 3, 4, 5].indexOf(i % 7) >= 0; }
+  function midiName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
+  function inKey(m) {
+    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
+    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
+    return false;
+  }
+  function whiteMidi(i) { return P_LO + 12 * Math.floor(i / 7) + WSEM[i % 7]; }
+  function hasBlack(i) { return i < N_WHITE - 1 && [0, 1, 3, 4, 5].indexOf(i % 7) >= 0; }
+  function midiName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
+  function inKey(m) {
+    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
+    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
+    return false;
+  }
+  function hasBlack(i) { return i < N_WHITE - 1 && [0, 1, 3, 4, 5].indexOf(i % 7) >= 0; }
+  function midiName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
+  function inKey(m) {
+    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
+    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
+    return false;
+  }
+  function midiName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
+  function inKey(m) {
+    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
+    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
+    return false;
+  }
+  function inKey(m) {
+    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
+    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
+    return false;
+  }
+  function triad(m) {
+    var sc = SCALES[state.scale], pcs = sc.iv.slice(0, sc.per).map(function (x) { return x % 12; });
+    var rel = ((m - state.root) % 12 + 12) % 12, idx = pcs.indexOf(rel);
+    if (idx < 0) return [m, m + 4, m + 7];
+    var arr = pcs.concat(pcs.map(function (x) { return x + 12; }), pcs.map(function (x) { return x + 24; }));
+    return [m, m + arr[idx + 2] - arr[idx], m + arr[idx + 4] - arr[idx]];
+  }
+  function toast(msg) {
+    if (!plEl.toast) return;
+    plEl.toast.textContent = msg;
+    plEl.toast.classList.add("show");
+    clearTimeout(plToastT);
+    plToastT = setTimeout(function () { plEl.toast.classList.remove("show"); }, 3500);
+  }
+  function noteOn(pid, el, e) {
+    var m = Number(el.getAttribute("data-midi"));
+    if (!m) return;
+    initAudio();
+    var vel = 0.7;
+    if (e && typeof e.clientY === "number") {
+      var r = el.getBoundingClientRect();
+      if (r.height) vel = 0.42 + 0.58 * plClamp((e.clientY - r.top) / r.height, 0, 1);
+    }
+    if (el.hasAttribute("data-str")) lessonHit("f", el.getAttribute("data-str") + "-" + el.getAttribute("data-fret"), el);
+    else lessonHit("n", m, el);
+    var notes = (PL.chords && PL.mode === "piano") ? triad(m) : [m];
+    var t = ctx.currentTime + 0.004;
+    notes.forEach(function (n, i) { playMidi(n, t + i * 0.012, PL.sustain ? 2.4 : 0.9, vel); });
+    el.classList.add("down");
+    PL.touches[pid] = { el: el, t0: ctx.currentTime };
+  }
+  function noteOff(pid) {
+    var tc = PL.touches[pid];
+    if (!tc) return;
+    tc.el.classList.remove("down");
+    delete PL.touches[pid];
+  }
+
+  function paintGuide() {
+    var m, el;
+    for (m in plKeys) {
+      el = plKeys[m];
+      var mm = Number(m);
+      el.classList.toggle("inkey", inKey(mm));
+      el.classList.toggle("isroot", ((mm - state.root) % 12 + 12) % 12 === 0);
+    }
+  }
+  function renderPlay() {
+    if (!plEl.board) return;
+    var pk = PL.mode === "piano", gt = PL.mode === "guitar";
+    ["piano", "guitar"].forEach(function (k) { plModeChips[k].setAttribute("aria-pressed", PL.mode === k ? "true" : "false"); });
+    ["guide", "names", "sustain", "chords"].forEach(function (k) { plOpt[k].setAttribute("aria-pressed", PL[k] ? "true" : "false"); });
+    plOpt.sustain.hidden = !pk; plOpt.chords.hidden = !pk;
+    plEl.nav.hidden = false;
+    plEl.strip.hidden = !pk;
+    plEl.gtitle.hidden = !gt;
+    plEl.chords.hidden = !gt;
+    plEl.help.textContent = PL_HELP[PL.mode];
+    plEl.sound.value = state.inst.keys;
+    plEl.stage.style.setProperty("--vc", "var(--c-keys)");
+    paintGuide();
+  }
+
+  function setStart(v) {
+    PL.start = plClamp(Math.round(v), 0, N_WHITE - PL.vis);
+    plEl.track.style.transform = "translateX(" + (-PL.start * PL.kw) + "px)";
+    var mini = plEl.strip.clientWidth / N_WHITE;
+    plEl.win.style.left = PL.start * mini + "px";
+    plEl.win.style.width = PL.vis * mini + "px";
+  }
+  function buildPiano() {
+    var b = plEl.board, w = b.clientWidth;
+    if (!w) return false;
+    b.className = "pboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "");
+    b.innerHTML = "";
+    plKeys = {};
+    PL.vis = plClamp(Math.round(w / 42), 7, 24);
+    PL.kw = w / PL.vis;
+    var tr = document.createElement("div");
+    tr.className = "ptrack";
+    tr.style.width = N_WHITE * PL.kw + "px";
+    var i, blacks = [];
+    for (i = 0; i < N_WHITE; i++) {
+      var m = whiteMidi(i), k = document.createElement("div");
+      k.className = "wk" + (m % 12 === 0 ? " c" : "");
+      k.style.left = i * PL.kw + "px"; k.style.width = PL.kw + "px";
+      k.setAttribute("data-midi", String(m));
+      k.innerHTML = "<span>" + midiName(m) + "</span>";
+      tr.appendChild(k); plKeys[m] = k;
+      if (hasBlack(i)) {
+        var bk = document.createElement("div"), bw = PL.kw * 0.62;
+        bk.className = "bk";
+        bk.style.left = (i + 1) * PL.kw - bw / 2 + "px"; bk.style.width = bw + "px";
+        bk.setAttribute("data-midi", String(m + 1));
+        blacks.push(bk); plKeys[m + 1] = bk;
+      }
+    }
+    blacks.forEach(function (bk) { tr.appendChild(bk); });
+    b.appendChild(tr);
+    plEl.track = tr;
+    var st = plEl.strip;
+    Array.prototype.slice.call(st.querySelectorAll("i")).forEach(function (n) { n.remove(); });
+    var mini = st.clientWidth / N_WHITE;
+    for (i = 0; i < N_WHITE; i++) {
+      var wi = document.createElement("i");
+      wi.style.left = i * mini + "px"; wi.style.width = Math.max(1, mini - 1) + "px";
+      st.insertBefore(wi, plEl.win);
+      if (hasBlack(i)) {
+        var bi = document.createElement("i");
+        bi.className = "b"; bi.style.left = (i + 1) * mini - mini * 0.3 + "px"; bi.style.width = mini * 0.6 + "px";
+        st.insertBefore(bi, plEl.win);
+      }
+    }
+    tr.style.transition = "none";
+    setStart(PL.built ? PL.start : Math.max(0, 14 - Math.floor((PL.vis - 7) / 2)));
+    void tr.offsetWidth; tr.style.transition = "";
+    renderPlay();
+    return true;
+  }
+  function buildGuitar() {
+    var b = plEl.board;
+    if (!b.clientWidth) return false;
+    b.className = "pboard gboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "");
+    b.innerHTML = "";
+    plKeys = {};
+    for (var row = 0; row < 6; row++) {
+      var str = 5 - row, r = document.createElement("div");
+      r.className = "grow" + (row >= 3 ? " wound" : "");
+      r.style.setProperty("--sw", (1.2 + row * 0.55) + "px");
+      for (var c = 0; c < G_VIS; c++) {
+        var f = PL.fret + c, m = G_LOW[str] + f, cell = document.createElement("div");
+        cell.className = "gc" + (f === 0 ? " nut" : "") + ((row === 2 && [3, 5, 7, 9, 15, 17, 19, 21].indexOf(f) >= 0) || ((row === 1 || row === 3) && f === 12) ? " dot" : "");
+        cell.setAttribute("data-midi", String(m));
+        cell.setAttribute("data-str", String(str)); cell.setAttribute("data-fret", String(f));
+        cell.innerHTML = "<span>" + (PL.names ? NOTE_NAMES[m % 12] : "") + "</span>";
+        r.appendChild(cell);
+        if (!plKeys[m]) plKeys[m] = cell;
+      }
+      b.appendChild(r);
+    }
+    plEl.gtitle.textContent = "Frets " + PL.fret + " to " + (PL.fret + G_VIS - 1);
+    renderPlay();
+    return true;
+  }
+  function buildBoard() {
+    var ok = PL.mode === "piano" ? buildPiano() : buildGuitar();
+    PL.built = PL.built || ok;
+    return ok;
+  }
+  function setMode(mode) {
+    Object.keys(PL.touches).forEach(noteOff);
+    if (PL.mode !== mode) PL.built = false;
+    PL.mode = mode === "guitar" ? "guitar" : "piano";
+    if (PL.mode === "guitar" && state.inst.keys === "piano") state.inst.keys = "guitar";
+    if (PL.mode === "piano" && state.inst.keys === "guitar") state.inst.keys = "piano";
+    save();
+    buildBoard();
+  }
+  function strum(shape, name) {
+    initAudio();
+    lessonHit("c", name, name ? plEl.chords.querySelector('[data-chord="' + name + '"]') : null);
+    PL.fret = 0;
+    if (PL.mode === "guitar") buildGuitar();
+    var t = ctx.currentTime + 0.01;
+    shape.forEach(function (f, i) {
+      if (f < 0) return;
+      playMidi(G_LOW[i] + f, t + i * 0.028, 1.2, 0.8);
+      var cell = plEl.board.querySelector('.gc[data-str="' + i + '"][data-fret="' + f + '"]');
+      if (cell) { cell.classList.add("mark"); setTimeout(function () { cell.classList.remove("mark"); }, 900); }
+    });
+  }
+
+  var PL_KEYS_W = ["KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK", "KeyL", "Semicolon", "Quote"];
+  var PL_KEYS_B = [["KeyW", 0], ["KeyE", 1], ["KeyT", 3], ["KeyY", 4], ["KeyU", 5], ["KeyO", 7], ["KeyP", 8]];
+  function codeMidi(code) {
+    var base = Math.ceil(PL.start / 7) * 7, i = PL_KEYS_W.indexOf(code);
+    if (i >= 0) return whiteMidi(Math.min(N_WHITE - 1, base + i));
+    for (var k = 0; k < PL_KEYS_B.length; k++) if (PL_KEYS_B[k][0] === code) return whiteMidi(Math.min(N_WHITE - 1, base + PL_KEYS_B[k][1])) + 1;
+    return 0;
+  }
+  function openStage(mode) {
+    PL.open = true;
+    plEl.stage.hidden = false;
+    document.body.classList.add("stage-open");
+    PL.built = false;
+    setMode(mode);
+    try {
+      if (document.fullscreenEnabled && plEl.stage.requestFullscreen) {
+        var pr = plEl.stage.requestFullscreen();
+        plFs = true;
+        if (pr && pr.then) pr.then(function () { try { screen.orientation.lock("landscape").catch(function () {}); } catch (e) {} }, function () { plFs = false; });
+      }
+    } catch (e) { plFs = false; }
+    if (window.innerHeight > window.innerWidth) toast("Turn your phone sideways for the whole instrument");
+  }
+  function closeStage() {
+    lessonStop();
+    Object.keys(PL.touches).forEach(noteOff);
+    PL.open = false;
+    plEl.stage.hidden = true;
+    plEl.pop.hidden = true;
+    plEl.more.setAttribute("aria-expanded", "false");
+    document.body.classList.remove("stage-open");
+    try { if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen(); } catch (e) {}
+    try { screen.orientation.unlock(); } catch (e) {}
+    plFs = false;
+  }
+/* The strum column shows the ten everyday chords, or just the chords a lesson needs. */
+  function plSetChords(names) {
+    names = names && names.length ? names : G_CHORDS.map(function (c) { return c[0]; });
+    plEl.chords.innerHTML = "";
+    names.forEach(function (nm) {
+      var shape = G_LIB[nm];
+      if (!shape) return;
+      var c = document.createElement("button");
+      c.textContent = nm; c.setAttribute("data-chord", nm);
+      c.setAttribute("aria-label", "Strum " + nm);
+      c.addEventListener("pointerdown", function (e) { e.preventDefault(); strum(shape, nm); c.classList.add("hit"); });
+      ["pointerup", "pointerleave", "pointercancel"].forEach(function (n) { c.addEventListener(n, function () { c.classList.remove("hit"); }); });
+      c.addEventListener("click", function (e) { if (e.detail === 0) strum(shape, nm); });
+      plEl.chords.appendChild(c);
+    });
+  }
+  function buildPlay() {
+    ["stage", "back", "mode", "sound", "more", "pop", "opts", "help", "nav", "left", "right", "strip", "win", "gtitle", "board", "chords", "toast"].forEach(function (id) {
+      plEl[id] = document.getElementById(id === "stage" ? "stage" : "pl-" + id);
+    });
+    INSTS.keys.forEach(function (x) {
+      var o = document.createElement("option"); o.value = x[0]; o.textContent = x[1]; plEl.sound.appendChild(o);
+    });
+    plEl.sound.addEventListener("change", function () {
+      state.inst.keys = pickInst(plEl.sound.value);
+      renderPlay(); save(); initAudio();
+      playMidi(60, ctx.currentTime + 0.02, 0.5, 0.8);
+      playMidi(64, ctx.currentTime + 0.3, 0.5, 0.8);
+      playMidi(67, ctx.currentTime + 0.58, 0.9, 0.8);
+    });
+    [["piano", "Piano"], ["guitar", "Guitar"]].forEach(function (x) {
+      var c = document.createElement("button");
+      c.className = "chip"; c.textContent = x[1]; c.setAttribute("aria-pressed", "false");
+      c.addEventListener("click", function () { if (PL.mode !== x[0]) setMode(x[0]); });
+      plEl.mode.appendChild(c); plModeChips[x[0]] = c;
+    });
+    [["guide", "Key guide"], ["names", "Note names"], ["sustain", "Sustain"], ["chords", "Chords"]].forEach(function (x) {
+      var c = document.createElement("button");
+      c.className = "chip"; c.textContent = x[1]; c.setAttribute("aria-pressed", "false");
+      c.addEventListener("click", function () {
+        PL[x[0]] = !PL[x[0]];
+        if (x[0] === "guide" || x[0] === "names") buildBoard(); else renderPlay();
+      });
+      plEl.opts.appendChild(c); plOpt[x[0]] = c;
+    });
+    plSetChords(null);
+    plEl.back.addEventListener("click", closeStage);
+    plEl.more.addEventListener("click", function () {
+      var show = plEl.pop.hidden;
+      plEl.pop.hidden = !show;
+      plEl.more.setAttribute("aria-expanded", show ? "true" : "false");
+    });
+    document.addEventListener("pointerdown", function (e) {
+      if (plEl.pop.hidden) return;
+      if (plEl.pop.contains(e.target) || plEl.more.contains(e.target)) return;
+      plEl.pop.hidden = true;
+      plEl.more.setAttribute("aria-expanded", "false");
+    });
+    plEl.left.addEventListener("click", function () {
+      if (PL.mode === "piano") setStart(PL.start - 7); else { PL.fret = plClamp(PL.fret - 4, 0, G_MAX - G_VIS); buildGuitar(); }
+    });
+    plEl.right.addEventListener("click", function () {
+      if (PL.mode === "piano") setStart(PL.start + 7); else { PL.fret = plClamp(PL.fret + 4, 0, G_MAX - G_VIS); buildGuitar(); }
+    });
+    function stripTo(e) {
+      var r = plEl.strip.getBoundingClientRect();
+      setStart((e.clientX - r.left) / (r.width / N_WHITE) - PL.vis / 2);
+    }
+    var stripDrag = false;
+    plEl.strip.addEventListener("pointerdown", function (e) { stripDrag = true; stripTo(e); });
+    plEl.strip.addEventListener("pointermove", function (e) { if (stripDrag) stripTo(e); });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(function (n) { plEl.strip.addEventListener(n, function () { stripDrag = false; }); });
+
+    plEl.board.addEventListener("pointerdown", function (e) {
+      if (e.button) return;
+      var k = e.target.closest ? e.target.closest("[data-midi]") : null;
+      if (!k) return;
+      e.preventDefault();
+      noteOn(e.pointerId, k, e);
+    });
+    plEl.board.addEventListener("pointermove", function (e) {
+      var tc = PL.touches[e.pointerId];
+      if (!tc) return;
+      var el = document.elementFromPoint(e.clientX, e.clientY);
+      var k = el && el.closest ? el.closest("[data-midi]") : null;
+      if (k && k !== tc.el && plEl.board.contains(k)) { noteOff(e.pointerId); noteOn(e.pointerId, k, e); }
+    });
+    ["pointerup", "pointercancel"].forEach(function (n) {
+      document.addEventListener(n, function (e) { noteOff(e.pointerId); });
+    });
+    plEl.board.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+    document.addEventListener("keydown", function (e) {
+      if (!PL.open) return;
+      if (e.code === "Escape") { closeStage(); return; }
+      var tag = e.target.tagName;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (PL.mode !== "piano") return;
+      var m = codeMidi(e.code);
+      if (!m || !plKeys[m]) return;
+      e.preventDefault();
+      noteOn("k" + e.code, plKeys[m], null);
+    });
+    document.addEventListener("keyup", function (e) { noteOff("k" + e.code); });
+
+    document.addEventListener("fullscreenchange", function () {
+      if (!document.fullscreenElement && plFs && PL.open) closeStage();
+    });
+    var rz = null;
+    window.addEventListener("resize", function () {
+      clearTimeout(rz);
+      rz = setTimeout(function () { if (PL.open) buildBoard(); }, 120);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("#launch .lcard"), function (c) {
+      c.addEventListener("click", function () { openStage(c.getAttribute("data-inst")); });
+    });
+  }
+
+
+/* ==== 110-lessons.js ==== */
+  /* ---------- Lessons: follow the glowing keys, frets and chords ---------- */
+  var LS = { early: 0, late: 0, started: 0, nextFn: null, tab: false, on: false, lesson: null, mode: "wait", state: "off", events: [], steps: [], idx: 0, view: 0, t0: 0, spb: 0.75, win: 0.4, tg: [], raf: 0, rows: 1 };
+  var lsEl = {}, lsModeChips = {}, lsStars = {}, lsRows = [];
+  try { lsStars = JSON.parse(localStorage.getItem("yobeat-stars") || "{}") || {}; } catch (e) { lsStars = {}; }
+  function lsSaveStars() { try { localStorage.setItem("yobeat-stars", JSON.stringify(lsStars)); } catch (e) {} }
+  function starsText(n) { return "★★★".slice(0, n) + "☆☆☆".slice(0, 3 - n); }
+
+  function buildLessons() {
+    ["bar", "exit", "title", "prog", "mode", "hear", "start", "ribbon", "track", "hit", "fb", "count", "res", "stars", "rt", "rs", "coach", "next", "retry", "done"].forEach(function (id) {
+      lsEl[id] = document.getElementById("ls-" + id);
+    });
+    [["wait", "Wait for me"], ["time", "Keep time"]].forEach(function (x) {
+      var c = document.createElement("button");
+      c.className = "chip"; c.textContent = x[1]; c.setAttribute("aria-pressed", x[0] === LS.mode ? "true" : "false");
+      c.addEventListener("click", function () { if (LS.mode !== x[0]) { LS.mode = x[0]; lsReady(); } });
+      lsEl.mode.appendChild(c); lsModeChips[x[0]] = c;
+    });
+    lsEl.exit.addEventListener("click", lsExit);
+    lsEl.start.addEventListener("click", lsStart);
+    lsEl.retry.addEventListener("click", function () { lsEl.res.hidden = true; lsStart(); });
+    lsEl.done.addEventListener("click", lsExit);
+    lsEl.hear.addEventListener("click", function () { lsHear(); });
+    lsEl.next.addEventListener("click", function () { var f = LS.nextFn; lsExit(); if (f) setTimeout(f, 60); });
+  }
+  var TAB_LAB = ["E", "A", "D", "G", "B", "e"];
+  function lsRowOf(e) { return LS.tab ? lsRows.indexOf(e.key.split("-")[0]) : (e.row || 0); }
+  function lsPrepare(l) {
+    LS.lesson = l;
+    LS.spb = 60 / l.bpm;
+    LS.events = l.ev.map(function (e) { return { b: e.b, d: e.d, kind: e.kind, key: e.key, label: e.label, hide: !!e.hide, state: "", el: null, row: 0 }; });
+    var map = {}, steps = [];
+    LS.events.forEach(function (e) {
+      var k = String(Math.round(e.b * 1000));
+      if (!map[k]) { map[k] = { b: e.b, evs: [], left: [] }; steps.push(map[k]); }
+      map[k].evs.push(e);
+    });
+    LS.steps = steps;
+    LS.endBeat = LS.events.reduce(function (m, e) { return Math.max(m, e.b + e.d); }, 0);
+    var gap = 1, last = {};
+    LS.events.forEach(function (e) {
+      var kk = e.kind + ":" + e.key;
+      if (last[kk] !== undefined) gap = Math.min(gap, e.b - last[kk]);
+      last[kk] = e.b;
+    });
+    LS.win = plClamp(Math.max(gap * 0.45, 0.11 / LS.spb), 0.12, 0.5);
+    LS.bpb = (l.song && l.song.bpb) || 4;
+    LS.chart = !!(l.song && l.song.chart);
+    LS.ear = !!l.ear;
+    lsRows = [];
+    LS.tab = l.inst === "guitar" && LS.events.some(function (e) { return e.kind === "f"; });
+    if (LS.tab) lsRows = ["5", "4", "3", "2", "1", "0"];
+    LS.rows = Math.max(1, lsRows.length);
+    if (!LS.tab) {
+      /* Notes played together get their own lane, highest note on top, so none of them hide behind another. */
+      var maxn = 1;
+      steps.forEach(function (st) {
+        var ns = st.evs.filter(function (e) { return e.kind === "n"; }).sort(function (a, b) { return b.key - a.key; });
+        ns.forEach(function (e, i) { e.row = Math.min(i, 3); });
+        maxn = Math.max(maxn, Math.min(ns.length, 4));
+      });
+      LS.rows = maxn;
+      if (LS.chart) { LS.events.forEach(function (e) { e.row = 0; }); LS.rows = 1; }
+    }
+    LS.rh = LS.rows > 2 ? 24 : 30;
+  }
+  function lsBuildRibbon() {
+    var tr = lsEl.track;
+    tr.innerHTML = "";
+    lsEl.ribbon.style.height = (LS.rows * LS.rh + 14) + "px";
+    Array.prototype.slice.call(lsEl.ribbon.querySelectorAll(".rowlab")).forEach(function (n) { n.remove(); });
+    if (LS.tab) lsRows.forEach(function (sidx, r) {
+      var lab = document.createElement("div");
+      lab.className = "rowlab"; lab.textContent = TAB_LAB[Number(sidx)]; lab.style.top = (7 + r * LS.rh) + "px"; lab.style.color = "var(--c-keys)";
+      lsEl.ribbon.appendChild(lab);
+    });
+    LS.events.forEach(function (e) {
+      var d = document.createElement("div");
+      d.className = "rb";
+      if (e.hide) d.style.display = "none";
+      d.textContent = e.label;
+      d.style.top = (7 + (lsRowOf(e) < 0 ? 0 : lsRowOf(e)) * LS.rh) + "px";
+      if (LS.rh < 30) d.style.height = (LS.rh - 3) + "px";
+      d.style.width = Math.max(34, e.d * 70 - 4) + "px";
+      tr.appendChild(d);
+      e.el = d;
+    });
+  }
+  function lsResetEvents() {
+    LS.events.forEach(function (e) { e.state = ""; if (e.el) e.el.className = "rb"; });
+    LS.steps.forEach(function (st) { st.left = st.evs.map(function (e) { return e.kind + ":" + e.key; }); });
+    LS.early = 0; LS.late = 0; LS.idx = 0; LS.score = 0; LS.combo = 0; LS.bestCombo = 0; LS.wrong = 0; LS.wb = {}; LS.cnt = { perfect: 0, good: 0, ok: 0, miss: 0 };
+  }
+  function lsReady() {
+    LS.state = "ready";
+    lsResetEvents();
+    LS.view = LS.steps.length ? LS.steps[0].b : 0;
+    Object.keys(lsModeChips).forEach(function (k) { lsModeChips[k].setAttribute("aria-pressed", LS.mode === k ? "true" : "false"); });
+    lsEl.start.textContent = "Start";
+    lsEl.hear.disabled = LS.ear && LS.hearLeft <= 0;
+    lsEl.res.hidden = true;
+    lsEl.count.textContent = "";
+    lsEl.prog.textContent = LS.ear ? (LS.lesson.prompt || "Listen, then play it back") : LS.lesson.level + " · " + LS.lesson.bpm + " BPM · press Start";
+  }
+  function lsOpen(l) {
+    lsPrepare(l);
+    LS.on = true;
+    plEl.stage.classList.add("lesson-on");
+    lsEl.bar.hidden = false;
+    lsEl.ribbon.hidden = !!l.ear;
+    lsEl.mode.hidden = !!(l.ear || l.cmp);
+    if (l.ear || l.cmp) LS.mode = "wait";
+    if (l.ear) LS.hearLeft = l.noHear ? 0 : 3;
+    lsEl.title.textContent = l.name;
+    openStage(l.inst);
+    if (l.inst === "guitar") {
+      var cs = [];
+      LS.events.forEach(function (e) { if (e.kind === "c" && cs.indexOf(e.key) < 0) cs.push(e.key); });
+      if (cs.length) { G_EASY.forEach(function (n) { if (cs.length < 6 && cs.indexOf(n) < 0) cs.push(n); }); plSetChords(cs); } else plSetChords(null);
+      if (LS.tab) {
+        var fr = LS.events.map(function (e) { return Number(e.key.split("-")[1]); });
+        PL.fret = Math.max.apply(null, fr) < G_VIS ? 0 : plClamp(Math.min.apply(null, fr), 0, G_MAX - G_VIS);
+        buildGuitar();
+      }
+    }
+    lsBuildRibbon();
+    if (l.inst === "piano") {
+      var mids = LS.events.map(function (e) { return e.key; });
+      var wi = function (m) { var o = Math.floor((m - P_LO) / 12), r = (m - P_LO) % 12; return 7 * o + Math.max(0, WSEM.indexOf(r)); };
+      var lo = wi(Math.min.apply(null, mids)), hi = wi(Math.max.apply(null, mids));
+      var span = hi - lo + 1;
+      var fit = function (n) {
+        if (!plEl.track) buildBoard();
+        if (plEl.track) { setStart(lo - Math.max(0, Math.floor((PL.vis - span) / 2))); lsBuildRibbon(); }
+        else if (n < 20) setTimeout(function () { fit(n + 1); }, 50);
+      };
+      fit(0);
+    }
+    lsReady();
+    cancelAnimationFrame(LS.raf);
+    LS.raf = requestAnimationFrame(lsFrame);
+    if (l.ear) setTimeout(function () { if (LS.on && LS.ear && LS.state === "ready") { lsStart(); if (!l.noHear) lsHear(true); } }, 700);
+  }
+  function lsStop() {
+    LS.state = "off";
+    cancelAnimationFrame(LS.raf);
+    LS.tg.forEach(function (el) { el.classList.remove("tgt"); });
+    LS.tg = [];
+  }
+  function lessonStop() {
+    if (!LS.on) return;
+    lsStop();
+    LS.on = false;
+    plEl.stage.classList.remove("lesson-on");
+    lsEl.bar.hidden = true;
+    lsEl.ribbon.hidden = true;
+    lsEl.mode.hidden = false;
+    lsEl.res.hidden = true;
+    if (plEl.chords) plSetChords(null);
+    if (typeof lrnRefresh === "function") lrnRefresh();
+    lsEl.retry.hidden = false;
+    if (typeof earBack === "function") earBack();
+    if (typeof cmpBack === "function") cmpBack();
+    if (typeof songRefresh === "function") songRefresh();
+  }
+  function lsExit() { closeStage(); }
+
+  function lsStart() {
+    initAudio();
+    lsResetEvents();
+    LS.started = Date.now();
+    LS.state = "run";
+    lsEl.res.hidden = true;
+    lsEl.start.textContent = "Restart";
+    lsEl.hear.disabled = LS.ear ? LS.hearLeft <= 0 : true;
+    if (LS.mode === "time") {
+      LS.t0 = ctx.currentTime + 0.2 + LS.bpb * LS.spb;
+      LS.nextClick = -LS.bpb;
+    } else {
+      LS.view = LS.steps[0].b;
+    }
+    cancelAnimationFrame(LS.raf);
+    LS.raf = requestAnimationFrame(lsFrame);
+  }
+  function lsClick(t, accent) {
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = accent ? 1500 : 1000;
+    g.gain.setValueAtTime(0.16, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+    o.connect(g); g.connect(master);
+    o.start(t); o.stop(t + 0.06);
+  }
+  function lsFb(txt) {
+    lsEl.fb.textContent = txt;
+    lsEl.fb.classList.add("show");
+    clearTimeout(LS.fbT);
+    LS.fbT = setTimeout(function () { lsEl.fb.classList.remove("show"); }, 450);
+  }
+  function lsFlash(el, cls) {
+    if (!el) return;
+    el.classList.add(cls);
+    setTimeout(function () { el.classList.remove(cls); }, 220);
+  }
+  function lsElFor(kind, key) {
+    if (kind === "n") return plKeys[key] || null;
+    if (kind === "p") return plEl.board.querySelector('[data-pad="' + key + '"]');
+    if (kind === "f") { var q = key.split("-"); return plEl.board.querySelector('.gc[data-str="' + q[0] + '"][data-fret="' + q[1] + '"]'); }
+    return plEl.chords.querySelector('[data-chord="' + key + '"]');
+  }
+  function lessonHit(kind, key, el) {
+    if (!LS.on || LS.state !== "run") return;
+    var id = kind + ":" + key, i;
+    if (LS.mode === "wait") {
+      var st = LS.steps[LS.idx];
+      if (!st) return;
+      i = st.left.indexOf(id);
+      if (i >= 0) {
+        st.left.splice(i, 1);
+        st.evs.forEach(function (e) { if (e.kind === kind && e.key === key && e.el) { e.state = "done"; e.el.classList.add("done"); } });
+        if (!st.left.length) {
+          LS.idx++;
+          lsFb("Nice!");
+          if (LS.idx >= LS.steps.length) lsFinish();
+        }
+      } else {
+        LS.wrong++;
+        lsFlash(el, "wrong");
+      }
+    } else {
+      var bn = (ctx.currentTime - LS.t0) / LS.spb, best = null, bd = 1e9;
+      LS.events.forEach(function (e) {
+        if (e.state || e.kind !== kind || e.key !== key) return;
+        var d = Math.abs(e.b - bn);
+        if (d <= LS.win && d < bd) { best = e; bd = d; }
+      });
+      if (best) {
+        var g = bd <= LS.win * 0.4 ? "perfect" : bd <= LS.win * 0.75 ? "good" : "ok";
+        best.state = g; best.dt = bn - best.b;
+        if (bn - best.b < -LS.win * 0.4) LS.early++; else if (bn - best.b > LS.win * 0.4) LS.late++;
+        best.el.classList.add(g);
+        LS.cnt[g]++;
+        LS.combo++;
+        LS.bestCombo = Math.max(LS.bestCombo, LS.combo);
+        LS.score += (g === "perfect" ? 100 : g === "good" ? 60 : 30) + Math.min(LS.combo, 10) * 5;
+        lsFb(g === "perfect" ? "Perfect!" : g === "good" ? "Good" : "Early/late");
+      } else if (bn > -0.5) {
+        LS.combo = 0; LS.wrong++;
+        var wbi = Math.max(0, Math.floor(bn / LS.bpb)); LS.wb[wbi] = (LS.wb[wbi] || 0) + 1;
+        lsFlash(el, "wrong");
+      }
+    }
+  }
+  function lsFinish() {
+    if (LS.state === "done") return;
+    var total = LS.events.length, stars, title, detail, l0 = LS.lesson;
+    if (LS.mode === "time") {
+      LS.events.forEach(function (e) { if (!e.state) { e.state = "miss"; e.el.classList.add("miss"); LS.cnt.miss++; } });
+      var acc = (LS.cnt.perfect + LS.cnt.good * 0.7 + LS.cnt.ok * 0.4) / total;
+      stars = acc >= 0.85 ? 3 : acc >= 0.6 ? 2 : acc >= 0.3 ? 1 : 0;
+      title = stars === 3 ? "Great timing!" : stars === 2 ? "Nice playing!" : stars === 1 ? "Getting there" : "Keep practising";
+      detail = LS.cnt.perfect + " perfect, " + LS.cnt.good + " good, " + LS.cnt.ok + " early or late, " + LS.cnt.miss + " missed. Score " + LS.score + ", best streak " + LS.bestCombo + ".";
+    } else {
+      stars = LS.wrong <= 2 ? 3 : LS.wrong <= 6 ? 2 : 1;
+      title = stars === 3 ? "Clean run!" : "You finished it";
+      detail = LS.wrong === 0 ? "No wrong notes." : LS.wrong + " wrong " + (LS.wrong === 1 ? "tap" : "taps") + ". Try “Keep time” next.";
+    }
+    var sg = l0.song ? songAfter(l0) : l0.ear ? earAfter(l0) : l0.cmp ? cmpAfter(l0) : null;
+    if (sg && sg.mark) { stars = sg.stars; title = sg.title; detail = sg.detail; }
+    LS.state = "done";
+    LS.tg.forEach(function (el) { el.classList.remove("tgt"); });
+    LS.tg = [];
+    var l = LS.lesson;
+    if (stars > (lsStars[l.id] || 0)) { if (typeof acadStars === "function") acadStars(l.id, stars - (lsStars[l.id] || 0)); lsStars[l.id] = stars; lsSaveStars(); }
+    lsEl.stars.innerHTML = [0, 1, 2].map(function (k) { return '<span class="' + (k < stars ? "" : "off") + '">★</span>'; }).join("");
+    var fin = typeof lrnOnFinish === "function" ? lrnOnFinish(l, stars, { mode: LS.mode, wrong: LS.wrong, early: LS.early, late: LS.late, cnt: LS.cnt, secs: (Date.now() - LS.started) / 1000 }) : null;
+    if (sg) { fin = fin || { coach: "" }; if (sg.coach) fin.coach = sg.coach; fin.next = sg.next; fin.nextLabel = sg.nextLabel; }
+    LS.nextFn = fin && fin.next ? fin.next : null;
+    lsEl.next.hidden = !LS.nextFn;
+    lsEl.next.textContent = fin && fin.nextLabel ? fin.nextLabel : "Next";
+    lsEl.coach.textContent = fin ? fin.coach : "";
+    lsEl.rt.textContent = title;
+    lsEl.rs.textContent = detail;
+    lsEl.res.hidden = false;
+    lsEl.hear.disabled = LS.ear && LS.hearLeft <= 0;
+    lsEl.start.textContent = "Start";
+    lsEl.count.textContent = "";
+  }
+
+  function lsHear(auto) {
+    if (LS.ear && !auto) { if (LS.hearLeft <= 0) return; LS.hearLeft--; }
+    initAudio();
+    var t0 = ctx.currentTime + 0.15, spb = LS.spb;
+    LS.events.forEach(function (e) {
+      var t = t0 + e.b * spb;
+      if (e.kind === "n") playMidi(e.key, t, Math.max(0.25, e.d * spb * 0.95), 0.8);
+      else if (e.kind === "f") { var fq = e.key.split("-"); playMidi(G_LOW[Number(fq[0])] + Number(fq[1]), t, Math.max(0.3, e.d * spb * 0.95), 0.8); }
+      else {
+        var shape = G_LIB[e.key];
+        shape.forEach(function (f, i) { if (f >= 0) playMidi(G_LOW[i] + f, t + i * 0.028, 1.2, 0.75); });
+      }
+    });
+    lsEl.hear.disabled = true;
+    setTimeout(function () { if (LS.on && (LS.state !== "run" || LS.ear)) lsEl.hear.disabled = LS.ear && LS.hearLeft <= 0; }, (LS.endBeat * spb + 1) * 1000);
+  }
+
+  function lsFrame() {
+    if (!LS.on) return;
+    var W = lsEl.ribbon.clientWidth || 300, hitX = Math.min(90, W * 0.14);
+    lsEl.hit.style.left = hitX + "px";
+    lsEl.fb.style.left = hitX + 12 + "px";
+    var ref = LS.view, i, tgs = [];
+    if (LS.state === "run" && LS.mode === "time") {
+      var bn = (ctx.currentTime - LS.t0) / LS.spb;
+      ref = bn;
+      while (LS.t0 + LS.nextClick * LS.spb < ctx.currentTime + 0.2 && LS.nextClick <= LS.endBeat + 1) {
+        var sgs = LS.lesson.song, tt = LS.t0 + LS.nextClick * LS.spb;
+        if (sgs && sgs.bkBars && SG.bk && LS.nextClick >= 0) sgBeat(sgs.bkBars, LS.nextClick, tt, LS.spb, LS.bpb);
+        else lsClick(tt, ((LS.nextClick % LS.bpb) + LS.bpb) % LS.bpb === 0);
+        LS.nextClick++;
+      }
+      LS.events.forEach(function (e) {
+        if (!e.state && e.b + LS.win < bn) { e.state = "miss"; e.el.classList.add("miss"); LS.cnt.miss++; LS.combo = 0; }
+        if (!e.state && e.b - bn < 1 && e.b - bn > -LS.win) tgs.push(lsElFor(e.kind, e.key));
+      });
+      lsEl.count.textContent = bn < -0.05 ? String(Math.min(LS.bpb, Math.ceil(-bn))) : "";
+      lsEl.prog.textContent = "Score " + LS.score + " · streak " + LS.combo;
+      if (bn > LS.endBeat + 1.2) lsFinish();
+    } else if (LS.state === "run") {
+      var st = LS.steps[LS.idx];
+      if (st) {
+        LS.view += (st.b - LS.view) * 0.22;
+        ref = LS.view;
+        st.left.forEach(function (id) { var q = id.split(":"); tgs.push(lsElFor(q[0], q[0] === "n" ? Number(q[1]) : q[1])); });
+        lsEl.prog.textContent = LS.ear ? LS.lesson.prompt || "Note " + (LS.idx + 1) + " of " + LS.steps.length + " · replays left: " + LS.hearLeft : "Step " + (LS.idx + 1) + " of " + LS.steps.length;
+      }
+    } else if (LS.state === "ready") {
+      var st0 = LS.steps[0];
+      if (st0) st0.evs.forEach(function (e) { tgs.push(lsElFor(e.kind, e.key)); });
+    }
+    LS.events.forEach(function (e) {
+      var x = hitX + (e.b - ref) * 70;
+      var vis = x > -120 && x < W + 20;
+      e.el.style.visibility = vis ? "visible" : "hidden";
+      if (vis) e.el.style.transform = "translateX(" + x.toFixed(1) + "px)";
+    });
+    if ((LS.chart && LS.mode === "time") || LS.ear) tgs = [];
+    tgs = tgs.filter(function (el) { return !!el; });
+    LS.tg.forEach(function (el) { if (tgs.indexOf(el) < 0) el.classList.remove("tgt"); });
+    tgs.forEach(function (el) { el.classList.add("tgt"); });
+    LS.tg = tgs;
+    LS.raf = requestAnimationFrame(lsFrame);
+  }
+
+
+/* ==== 200-theory.js ==== */
+  /* ---------- Theory engine: the one source of musical facts ----------
+     The AI tutor never decides what a chord or scale contains. It names things, and this file checks them. */
+  var T_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  var T_CHORDQ = {
+    "": [0, 4, 7], m: [0, 3, 7], "7": [0, 4, 7, 10], m7: [0, 3, 7, 10], maj7: [0, 4, 7, 11], sus2: [0, 2, 7], sus4: [0, 5, 7],
+    add9: [0, 4, 7, 14], "5": [0, 7], dim: [0, 3, 6], aug: [0, 4, 8], m6: [0, 3, 7, 9], "6": [0, 4, 7, 9]
+  };
+  var T_SCALES = {
+    major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10], pentmaj: [0, 2, 4, 7, 9], pentmin: [0, 3, 5, 7, 10],
+    blues: [0, 3, 5, 6, 7, 10], dorian: [0, 2, 3, 5, 7, 9, 10], mixolydian: [0, 2, 4, 5, 7, 9, 10]
+  };
+  var T_SCALE_NAMES = { major: "Major", minor: "Natural minor", pentmaj: "Major pentatonic", pentmin: "Minor pentatonic", blues: "Blues", dorian: "Dorian", mixolydian: "Mixolydian" };
+  var T_CHORD_NAMES = { "": "Major", m: "Minor", "7": "Dominant 7", m7: "Minor 7", maj7: "Major 7", sus2: "Sus2", sus4: "Sus4", add9: "Add9", "5": "Power chord", dim: "Diminished", aug: "Augmented", m6: "Minor 6", "6": "Major 6" };
+  var T_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+  function tPc(name) {
+    var m = /^([A-G])([#b]?)$/.exec(name);
+    if (!m) return -1;
+    return (T_PC[m[1]] + (m[2] === "#" ? 1 : m[2] === "b" ? 11 : 0)) % 12;
+  }
+  function tMidi(n) {
+    var m = /^([A-G])([#b]?)(\d)$/.exec(n);
+    if (!m) return -1;
+    return 12 * (Number(m[3]) + 1) + T_PC[m[1]] + (m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0);
+  }
+  function tNoteName(midi) { return T_NAMES[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1); }
+  function tChord(name) {
+    var m = /^([A-G][#b]?)(.*)$/.exec(name || "");
+    if (!m || !T_CHORDQ.hasOwnProperty(m[2])) return null;
+    var r = tPc(m[1]);
+    return { root: r, q: m[2], name: name, pcs: T_CHORDQ[m[2]].map(function (i) { return (r + i) % 12; }) };
+  }
+  function tScale(rootName, type) {
+    var r = tPc(rootName), iv = T_SCALES[type];
+    return r < 0 || !iv ? null : iv.map(function (i) { return (r + i) % 12; });
+  }
+  function tNames(pcs) { return pcs.map(function (p) { return T_NAMES[p]; }); }
+
+  /* Guitar chord shapes: fret per string, low E to high e, -1 = muted. The first ten are the ones on the strum column. */
+  var G_LIB = {};
+  G_CHORDS.forEach(function (c) { G_LIB[c[0]] = c[1]; });
+  [["E7", [0, 2, 0, 1, 0, 0]], ["A7", [-1, 0, 2, 0, 2, 0]], ["D7", [-1, -1, 0, 2, 1, 2]], ["G7", [3, 2, 0, 0, 0, 1]], ["C7", [-1, 3, 2, 3, 1, 0]],
+    ["B7", [-1, 2, 1, 2, 0, 2]], ["Am7", [-1, 0, 2, 0, 1, 0]], ["Em7", [0, 2, 0, 0, 0, 0]], ["Dm7", [-1, -1, 0, 2, 1, 1]], ["Cmaj7", [-1, 3, 2, 0, 0, 0]],
+    ["Fmaj7", [-1, -1, 3, 2, 1, 0]], ["Gmaj7", [3, 2, 0, 0, 0, 2]], ["Dmaj7", [-1, -1, 0, 2, 2, 2]], ["Amaj7", [-1, 0, 2, 1, 2, 0]], ["Asus2", [-1, 0, 2, 2, 0, 0]],
+    ["Asus4", [-1, 0, 2, 2, 3, 0]], ["Dsus2", [-1, -1, 0, 2, 3, 0]], ["Dsus4", [-1, -1, 0, 2, 3, 3]], ["Esus4", [0, 2, 2, 2, 0, 0]], ["Cadd9", [-1, 3, 2, 0, 3, 0]],
+    ["B", [-1, 2, 4, 4, 4, 2]], ["Bb", [-1, 1, 3, 3, 3, 1]], ["F#m", [2, 4, 4, 2, 2, 2]], ["Gm", [3, 5, 5, 3, 3, 3]], ["Cm", [-1, 3, 5, 5, 4, 3]],
+    ["Fm", [1, 3, 3, 1, 1, 1]], ["E5", [0, 2, 2, -1, -1, -1]], ["A5", [-1, 0, 2, 2, -1, -1]], ["D5", [-1, -1, 0, 2, 3, -1]], ["G5", [3, 5, 5, -1, -1, -1]],
+    ["C5", [-1, 3, 5, 5, -1, -1]]].forEach(function (c) { G_LIB[c[0]] = c[1]; });
+  var G_EASY = ["Em", "Am", "C", "G", "D", "A", "E", "Dm"];
+
+  function tShapeMidi(shape) {
+    var out = [];
+    shape.forEach(function (f, i) { if (f >= 0) out.push(G_LOW[i] + f); });
+    return out;
+  }
+  /* A shape is right when every sounded note belongs to the chord and the lowest note is the root. */
+  function tShapeOk(name) {
+    var c = tChord(name), s = G_LIB[name];
+    if (!c || !s) return false;
+    var mids = tShapeMidi(s);
+    if (!mids.length || mids[0] % 12 !== c.root) return false;
+    return mids.every(function (m) { return c.pcs.indexOf(m % 12) >= 0; }) && c.pcs.every(function (p, k) { return k > 2 || (k === 2 && c.pcs.length > 3) || mids.some(function (m) { return m % 12 === p; }); });
+  }
+  function tFretsFor(midi, maxFret) {
+    var out = [];
+    for (var s = 0; s < 6; s++) {
+      var f = midi - G_LOW[s];
+      if (f >= 0 && f <= maxFret) out.push([s, f]);
+    }
+    return out;
+  }
+
+  /* ---- Lesson format check. The same function checks AI lessons and the lessons we wrote by hand. ----
+     Sequence strings:  piano  "C4 D4:2 E4/3 C4+E4+G4:2"  (note, :beats, /finger, + joins notes played together)   guitar chords "Em:4 Am:4"   guitar tab "6.0 5.2:2"  (string.fret:beats)   r:1 is a rest of one beat */
+  var T_TAB_STR = ["E", "A", "D", "G", "B", "e"];
+  function tSeq(inst, type, seq, errs, max) {
+    var toks = String(seq || "").trim().split(/\s+/).filter(Boolean), out = [], b = 0, i;
+    if (!toks.length) { errs.push("empty sequence"); return out; }
+    if (toks.length > (max || 48)) { errs.push("sequence too long"); return out; }
+    for (i = 0; i < toks.length; i++) {
+      var t = toks[i], m, d;
+      var rm = /^r(?::(\d+(?:\.\d+)?))?$/.exec(t);
+      if (rm) { var rd = rm[1] ? Number(rm[1]) : 1; if (!(rd > 0 && rd <= 8)) { errs.push("bad rest"); return []; } b += rd; continue; }
+      if (type === "melody") {
+        m = /^([A-G][#b]?\d(?:\+[A-G][#b]?\d)*)(?::(\d+(?:\.\d+)?))?(?:\/([1-5]))?$/.exec(t) || /^([A-G][#b]?\d(?:\+[A-G][#b]?\d)*)(?:\/([1-5]))(?::(\d+(?:\.\d+)?))$/.exec(t);
+        if (!m) { errs.push("bad note " + t); return []; }
+        if (m.length > 3 && /^[A-G][^\/]*\/\d:/.test(t)) { var sw = m[2]; m[2] = m[3]; m[3] = sw; }
+        d = m[2] ? Number(m[2]) : 1;
+        var parts = m[1].split("+"), k;
+        for (k = 0; k < parts.length; k++) {
+          var mid = tMidi(parts[k]);
+          if (mid < 36 || mid > 96) { errs.push("note out of range " + t); return []; }
+          out.push({ b: b, d: d, kind: "n", key: mid, label: parts[k].replace(/\d/, "") + (m[3] && parts.length === 1 ? "\u00B7" + m[3] : "") });
+        }
+      } else if (type === "chords") {
+        m = /^([A-G][#b]?[a-z0-9]*)(?::(\d+(?:\.\d+)?))?$/.exec(t);
+        if (!m || !G_LIB[m[1]]) { errs.push("unknown chord " + t); return []; }
+        d = m[2] ? Number(m[2]) : 4;
+        out.push({ b: b, d: d, kind: "c", key: m[1], label: m[1] });
+      } else if (type === "tab") {
+        m = /^([1-6])\.(\d{1,2})(?::(\d+(?:\.\d+)?))?$/.exec(t);
+        if (!m || Number(m[2]) > 12) { errs.push("bad tab note " + t); return []; }
+        d = m[3] ? Number(m[3]) : 1;
+        out.push({ b: b, d: d, kind: "f", key: (6 - Number(m[1])) + "-" + m[2], label: m[2] });
+      } else { errs.push("unknown exercise type"); return []; }
+      if (!(d > 0 && d <= 8)) { errs.push("bad length in " + t); return []; }
+      b += d;
+    }
+    return out;
+  }
+  function tStr(x, max) { return typeof x === "string" ? x.replace(/\s+/g, " ").trim().slice(0, max) : ""; }
+  function tShowOk(sh) {
+    if (!sh || typeof sh !== "object") return null;
+    var o = {};
+    if (Array.isArray(sh.notes)) { o.notes = sh.notes.filter(function (n) { return typeof n === "string" && tMidi(n) >= 36 && tMidi(n) <= 96; }).slice(0, 8); if (!o.notes.length) delete o.notes; }
+    if (typeof sh.chord === "string" && G_LIB[sh.chord]) o.chord = sh.chord;
+    if (Array.isArray(sh.frets)) { o.frets = sh.frets.filter(function (f) { return /^[1-6]\.\d{1,2}$/.test(f) && Number(f.split(".")[1]) <= 12; }).slice(0, 8); if (!o.frets.length) delete o.frets; }
+    return Object.keys(o).length ? o : null;
+  }
+  function tValidateLesson(raw, inst, skill) {
+    var errs = [];
+    if (!raw || typeof raw !== "object") return { ok: false, errors: ["not an object"] };
+    var L = { skill: skill ? skill.id : tStr(raw.skill, 40), inst: inst, title: tStr(raw.title, 80), goal: tStr(raw.goal, 200), level: skill ? skill.lv : Math.max(1, Math.min(8, Number(raw.level) || 1)) };
+    if (!L.title) errs.push("missing title");
+    L.bpm = Math.max(40, Math.min(140, Math.round(Number(raw.bpm) || 70)));
+    L.explain = (Array.isArray(raw.explain) ? raw.explain : []).map(function (s) { return tStr(s, 420); }).filter(Boolean).slice(0, 5);
+    if (!L.explain.length) errs.push("missing explanation");
+    L.steps = [];
+    (Array.isArray(raw.steps) ? raw.steps : []).slice(0, 8).forEach(function (s) {
+      var say = tStr(s && s.say, 300);
+      if (say) L.steps.push({ say: say, show: tShowOk(s.show) });
+    });
+    L.exercises = [];
+    (Array.isArray(raw.exercises) ? raw.exercises : []).slice(0, 4).forEach(function (x, i) {
+      var type = inst === "piano" ? "melody" : (x && x.type === "tab" ? "tab" : "chords"), e = [], ev = tSeq(inst, type, x && x.seq, e);
+      if (!ev.length) { errs.push("exercise " + (i + 1) + ": " + (e[0] || "invalid")); return; }
+      if (type === "tab") {
+        var fr = ev.map(function (q) { return Number(q.key.split("-")[1]); });
+        if (Math.max.apply(null, fr) - Math.min.apply(null, fr) > 7) { errs.push("exercise " + (i + 1) + ": frets span too wide"); return; }
+      }
+      L.exercises.push({ name: tStr(x.name, 60) || ("Exercise " + (i + 1)), type: type, seq: String(x.seq).trim(), bpm: Math.max(40, Math.min(140, Math.round(Number(x.bpm) || L.bpm))), ev: ev });
+    });
+    if (!L.exercises.length) errs.push("no playable exercise");
+    L.quiz = [];
+    (Array.isArray(raw.quiz) ? raw.quiz : []).slice(0, 4).forEach(function (q) {
+      var opts = Array.isArray(q && q.options) ? q.options.map(function (o) { return tStr(o, 90); }).filter(Boolean).slice(0, 4) : [], a = Number(q && q.answer);
+      if (tStr(q && q.q, 200) && opts.length >= 2 && a >= 0 && a < opts.length && a % 1 === 0) L.quiz.push({ q: tStr(q.q, 200), options: opts, answer: a, why: tStr(q.why, 240) });
+    });
+    L.tips = (Array.isArray(raw.tips) ? raw.tips : []).map(function (s) { return tStr(s, 200); }).filter(Boolean).slice(0, 4);
+    return errs.length && !L.exercises.length ? { ok: false, errors: errs } : { ok: !errs.length, errors: errs, lesson: L };
+  }
+  /* A validated lesson becomes one playable item per exercise, in the format the lesson player already understands. */
+  function tPlayable(L, i) {
+    var x = L.exercises[i];
+    return { id: L.skill + "#" + i, skill: L.skill, inst: L.inst, name: x.name, level: "Level " + L.level, bpm: x.bpm, ev: x.ev, tab: x.type === "tab" };
+  }
+
+/* ==== 210-curriculum.js ==== */
+  /* ---------- Curriculum: eight levels per instrument, from first sound to writing your own song ----------
+     The AI tutor teaches inside this map. It never invents the order. Each skill is [id, title, goal]. */
+  var CUR_SRC = {
+    piano: [
+      ["First sounds", [["Meet the keyboard", [["keys", "Find your way around the keys", "Name the white keys and find every C."], ["black", "Groups of black keys", "Use the groups of two and three black keys to find C, F, and the sharps."], ["beat", "Play a steady beat", "Play one note evenly for four beats."]]],
+        ["Your first notes", [["hand", "Hand shape and fingers", "Number your fingers 1 to 5 and keep a relaxed, curved hand."], ["five", "Five-finger position", "Play C D E F G with fingers 1 to 5."], ["mary", "Your first tune", "Play a real tune today with a steady pulse."]]]]],
+      ["Foundations", [["Find the notes", [["notes", "Play the C scale", "Play the notes of the C scale up and down."], ["steps", "Walk and jump", "Play notes that walk by step and notes that jump."], ["rhythm", "Short and long notes", "Hold notes for the right number of beats."]]],
+        ["Melodies", [["twinkle", "Jumping a fifth", "Play a melody that jumps from C to G."], ["ode", "Repeated notes and steps", "Play a melody with repeats and neighbour notes."], ["thumb", "Thumb under", "Cross the thumb under to play a full octave."]]]]],
+      ["Both hands", [["Left hand", [["lh", "Left-hand position", "Place the left hand in a five-finger position, C down to G."], ["bass", "Bass notes", "Play C and G in the left hand under a melody."], ["lhrh", "Hands together", "Play one note in each hand at the same time."]]],
+        ["Chords", [["chordC", "The C major chord", "Play C, E and G together."], ["chordG", "G major and changing chords", "Move smoothly between C and G."], ["accomp", "Simple accompaniment", "Play a melody with a chord underneath."]]]]],
+      ["Real songs", [["Chord skills", [["triads", "Triads in root position", "Play C, F and G major triads."], ["inv", "Inversions", "Change chords with the smallest movement."], ["prog", "The I IV V I progression", "Play the most common chord pattern in any song."]]],
+        ["Playing songs", [["arps", "Broken chords", "Play the notes of a chord one at a time."], ["pop", "Four-chord pop loop", "Play C G Am F as a steady loop."], ["song", "A full song with a backing track", "Play a whole song from start to finish in time."]]]]],
+      ["Play in any key", [["Scales you can use", [["major", "Major scales", "Play a major scale in any key you choose."], ["keys", "Keys and key signatures", "Know which notes belong to a key."], ["minor", "Minor scales", "Play natural minor and find the relative minor."]]],
+        ["Make it fit", [["roman", "Chords that go together", "Pick the chords that sound right together in a key."], ["trans", "Transposing", "Move a melody to a new key."], ["vi", "I V vi IV in many keys", "Play the pop progression in three keys."]]]]],
+      ["Style", [["Chord styles", [["gospel", "Gospel and church chords", "Add sixths and sevenths for a fuller sound."], ["blues", "The 12-bar blues", "Play the twelve-bar pattern with a left-hand groove."], ["ballad", "Pop ballad patterns", "Play flowing accompaniment under a singer."]]],
+        ["Feel", [["afro", "Afrobeats chords and bass", "Play short chord stabs with a bouncing bass."], ["swing", "Swing and shuffle feel", "Play long-short rhythms."], ["comp", "Comping rhythms", "Play chords in rhythm patterns, not just on the beat."]]]]],
+      ["Ear and improvisation", [["Ear", [["pent", "The pentatonic scale", "Play the five-note scale that always sounds good."], ["ear", "Hear intervals", "Name intervals by ear."], ["seventh", "Seventh chords", "Play and recognise seventh chords."]]],
+        ["Making it up", [["improv", "Improvise over a loop", "Make up a melody over a chord loop."], ["answer", "Call and answer", "Answer a short phrase with a new one."], ["voicing", "Richer voicings", "Spread chords across both hands."]]]]],
+      ["Creating", [["Write", [["write", "Write a four-bar melody", "Write a melody that starts and ends in the right place."], ["harm", "Harmonise your melody", "Add chords under your melody."], ["form", "Song form", "Plan a verse, chorus and bridge."]]],
+        ["Finish", [["arrange", "Play with a steady beat", "Play your song along with the metronome at a steady tempo."], ["record", "Perform it", "Play your song from start to finish without stopping."], ["release", "Finish an original song", "Complete and share a song of your own."]]]]]
+    ],
+    guitar: [
+      ["First sounds", [["Know your guitar", [["parts", "Parts of the guitar", "Name the parts and hold the guitar comfortably."], ["strings", "The open strings", "Name and play the six open strings, E A D G B e."], ["tune", "Tuning", "Tune each string with the tuner."]]],
+        ["First notes", [["pick", "Holding the pick", "Play single strings with a relaxed pick."], ["frets", "Your first fretted notes", "Press a string just behind a fret and get a clear note."], ["riff", "Your first riff", "Play a short riff you can show a friend today."]]]]],
+      ["Foundations", [["First chords", [["em", "The Em chord", "Play Em with two fingers."], ["am", "The Am chord", "Play Am with three fingers."], ["emam", "Changing between Em and Am", "Change chords without stopping the beat."]]],
+        ["More chords", [["d", "The D chord", "Play D and use it with Em."], ["g", "The G and C chords", "Play G and C cleanly."], ["gcd", "Changing between G, C and D", "Play a three-chord loop."]]]]],
+      ["Rhythm", [["Strumming", [["down", "Down strums on the beat", "Strum down on every beat."], ["downup", "Down and up strumming", "Strum down on the beat and up in between."], ["mute", "Stopping the strum", "Mute the strings to make a rhythm."]]],
+        ["Songs", [["speed", "Faster chord changes", "Change chords in time at a steady tempo."], ["loop4", "A four-chord loop", "Play Em C G D."], ["song1", "Your first full song", "Play a whole song from start to finish."]]]]],
+      ["Real songs", [["Bigger shapes", [["F", "The F chord", "Play F with a mini barre."], ["barre", "Barre chords", "Play the E-shape barre chord."], ["power", "Power chords", "Play two- and three-note power chords."]]],
+        ["Playing songs", [["capo", "Capo and keys", "Change key with a capo."], ["pattern", "Strumming patterns", "Play a pattern with a pause on beat three."], ["play", "A song with a backing track", "Play a song in time with a beat."]]]]],
+      ["Play in any key", [["Know the neck", [["neck", "Find any note on the neck", "Find any note on the low E and A strings."], ["major", "Major scale shapes", "Play a major scale in one position."], ["pent", "Minor pentatonic box", "Play the first pentatonic box."]]],
+        ["Make it fit", [["shapes", "Chord shapes in more places", "See the same chord in a second place."], ["family", "Chords that go together", "Know which chords belong together in a key."], ["trans", "Change key", "Move a song to a new key with a capo."]]]]],
+      ["Style", [["Picking", [["fingerpick", "A fingerpicking pattern", "Pick the strings of a chord one at a time."], ["ballad", "Ballad arpeggios", "Play flowing arpeggios under a singer."], ["blues", "Blues shuffle", "Play the 12-bar blues shuffle."]]],
+        ["Grooves", [["funk", "Funk strumming", "Strum sixteenth notes with muting."], ["afro", "Afrobeat guitar groove", "Play short, bright, interlocking parts."], ["reggae", "Offbeat chops", "Play chords on the offbeat."]]]]],
+      ["Ear and improvisation", [["Lead guitar", [["bend", "Bends and slides", "Bend a string up to pitch and slide between notes."], ["hammer", "Hammer-ons and pull-offs", "Play smooth runs with the fretting hand."], ["solo", "A first pentatonic solo", "Play a short solo over a loop."]]],
+        ["Ear", [["improv", "Improvise over a loop", "Make up a melody over chords."], ["ear", "Hear intervals", "Name intervals by ear."], ["seventh", "Seventh chords", "Play and recognise seventh chords."]]]]],
+      ["Creating", [["Write", [["write", "Write a riff", "Write a riff that repeats."], ["harm", "Chords for your song", "Choose chords that fit your melody."], ["form", "Song form", "Plan a verse, chorus and bridge."]]],
+        ["Finish", [["arrange", "Play with a steady beat", "Play your song along with the metronome at a steady tempo."], ["record", "Perform it", "Play your song from start to finish without stopping."], ["release", "Finish an original song", "Complete and share a song of your own."]]]]]
+    ]
+  };
+  var CUR = { piano: [], guitar: [] }, CUR_BY_ID = {};
+  (function () {
+    ["piano", "guitar"].forEach(function (inst) {
+      CUR_SRC[inst].forEach(function (lv, li) {
+        var level = { lv: li + 1, title: lv[0], units: [] };
+        lv[1].forEach(function (u) {
+          var unit = { title: u[0], skills: [] };
+          u[1].forEach(function (s) {
+            var sk = { id: (inst === "piano" ? "p" : "g") + (li + 1) + "." + s[0], inst: inst, lv: li + 1, unit: u[0], title: s[1], goal: s[2] };
+            unit.skills.push(sk);
+            CUR_BY_ID[sk.id] = sk;
+          });
+          level.units.push(unit);
+        });
+        CUR[inst].push(level);
+      });
+    });
+  })();
+  function curSkillsOf(inst, lv) { var out = []; CUR[inst][lv - 1].units.forEach(function (u) { out = out.concat(u.skills); }); return out; }
+  function curAllSkills(inst) { var out = []; CUR[inst].forEach(function (l) { out = out.concat(curSkillsOf(inst, l.lv)); }); return out; }
+  function curNext(id) { var sk = CUR_BY_ID[id], all = sk ? curAllSkills(sk.inst) : [], i = all.indexOf(sk); return i >= 0 && i < all.length - 1 ? all[i + 1] : null; }
+
+  /* Lessons written by hand. They work with no internet and show the quality the AI lessons are held to. */
+  var AUTH_RAW = {
+    "p1.keys": { title: "Find your way around the keys", goal: "Name the white keys and find every C.", bpm: 60,
+      explain: ["The keyboard repeats the same seven white-key names: C D E F G A B, then C again.", "Look at the black keys. They come in groups of two and groups of three. C is the white key just to the left of every group of two.", "One full repeat of the seven names is called an octave. The C near the middle of the piano is called middle C."],
+      steps: [{ say: "Find a group of two black keys. The white key just to its left is C.", show: { notes: ["C4"] } }, { say: "Walk up the white keys one at a time: C D E F G A B, then C again.", show: { notes: ["C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5"] } }],
+      exercises: [{ name: "Walk up from C", seq: "C4 D4 E4 F4 G4 A4 B4 C5:2" }, { name: "Walk back down", seq: "C5 B4 A4 G4 F4 E4 D4 C4:2" }],
+      quiz: [{ q: "Which white key sits just left of a group of two black keys?", options: ["C", "D", "F"], answer: 0, why: "C is just left of every group of two black keys." }, { q: "How many white-key names are there before the pattern repeats?", options: ["5", "7", "12"], answer: 1, why: "C D E F G A B, and then it starts again." }],
+      tips: ["Sit tall with your forearms level and your wrists relaxed.", "Use any finger for now. Fingering comes in a few lessons."] },
+    "p1.beat": { title: "Play a steady beat", goal: "Play one note evenly for four beats.", bpm: 70,
+      explain: ["The beat is the steady pulse of music, like footsteps. Before you play tunes, learn to keep it even.", "Count 1 2 3 4 out loud and play on every count. Notes that last two counts are called half notes."],
+      steps: [{ say: "Play middle C on every beat and count out loud.", show: { notes: ["C4"] } }],
+      exercises: [{ name: "Four on the beat", seq: "C4 C4 C4 C4 C4 C4 C4 C4" }, { name: "Short and long", seq: "C4 C4 C4:2 C4 C4 C4:2" }],
+      quiz: [{ q: "What is the beat?", options: ["The steady pulse", "The loudest note", "The fastest part"], answer: 0, why: "The beat is the steady pulse you could tap your foot to." }],
+      tips: ["Tap your foot while you play.", "If you rush, slow down and count out loud."] },
+    "p1.five": { title: "Five-finger position", goal: "Play C D E F G with fingers 1 to 5.", bpm: 70,
+      explain: ["Number your fingers 1 to 5, starting with the thumb as 1. Rest your right hand so the thumb is on C and each finger sits on the next white key.", "Keep your fingers curved, like holding a small ball. Your hand does not need to jump around; each finger has its own key."],
+      steps: [{ say: "Thumb (1) on C, then one finger on each key up to G.", show: { notes: ["C4", "D4", "E4", "F4", "G4"] } }],
+      exercises: [{ name: "Up and down", seq: "C4/1 D4/2 E4/3 F4/4 G4/5 F4/4 E4/3 D4/2 C4/1:2" }, { name: "Skipping", seq: "C4/1 E4/3 G4/5 E4/3 C4/1:2" }],
+      quiz: [{ q: "Which finger is number 1?", options: ["Thumb", "Index finger", "Little finger"], answer: 0, why: "The thumb is finger 1 and the little finger is finger 5." }],
+      tips: ["Keep your wrist level, not drooping.", "Play from the finger, not from the arm."] },
+    "p1.mary": { title: "First tune", goal: "Play a short tune with a steady pulse.", bpm: 80,
+      explain: ["This tune uses only E, D, C and G, so your hand stays still. Look at the glowing keys, play each one in time and count steadily.", "Long notes are held for two beats. Listen to the tune once with Hear it before you play."],
+      steps: [{ say: "The tune starts on E, steps down to C, then back up.", show: { notes: ["E4", "D4", "C4", "D4", "E4"] } }],
+      exercises: [{ name: "Mary had a little lamb", seq: "E4/3 D4/2 C4/1 D4/2 E4/3 E4/3 E4/3:2 D4/2 D4/2 D4/2:2 E4/3 G4/5 G4/5:2" }],
+      quiz: [{ q: "How long is a note marked with a 2?", options: ["Two beats", "Two seconds", "Twice as loud"], answer: 0, why: "The number is the number of beats the note is held." }],
+      tips: ["Play it slowly first. Speed comes from being relaxed."] },
+    "p2.twinkle": { title: "Jumping a fifth", goal: "Play a melody that jumps from C to G.", bpm: 80,
+      explain: ["Most melodies move by steps, but sometimes they jump. From C to G is a jump of a fifth, and it sounds open and bright.", "Move your whole hand to the new position and look at the key, not your fingers."],
+      steps: [{ say: "The tune jumps from C up to G, then climbs one step to A.", show: { notes: ["C4", "G4", "A4"] } }],
+      exercises: [{ name: "Twinkle, twinkle", seq: "C4 C4 G4 G4 A4 A4 G4:2 F4 F4 E4 E4 D4 D4 C4:2" }],
+      quiz: [{ q: "How many white keys apart are C and G, counting C as 1?", options: ["3", "5", "8"], answer: 1, why: "C D E F G: G is the fifth note counting from C." }],
+      tips: ["Look ahead to the next note while you play the current one."] },
+    "g1.strings": { title: "The open strings", goal: "Name and play the six open strings, E A D G B e.", bpm: 60,
+      explain: ["A guitar has six strings. From the thickest, closest to your face, to the thinnest, they are E A D G B e.", "A way to remember: Eddie Ate Dynamite, Good Bye Eddie. The thickest string is called string 6 and the thinnest is string 1.", "In tab, each line is a string and a number is the fret. A zero means play the string open, with no finger."],
+      steps: [{ say: "Play each string open, from the thickest to the thinnest.", show: { frets: ["6.0", "5.0", "4.0", "3.0", "2.0", "1.0"] } }],
+      exercises: [{ name: "Thick to thin", type: "tab", seq: "6.0 5.0 4.0 3.0 2.0 1.0" }, { name: "Thin to thick", type: "tab", seq: "1.0 2.0 3.0 4.0 5.0 6.0" }],
+      quiz: [{ q: "Which is the thickest string?", options: ["Low E (string 6)", "High e (string 1)", "G (string 3)"], answer: 0, why: "The low E is the thickest string and is called string 6." }, { q: "What does a 0 in tab mean?", options: ["Play it open", "Do not play", "Mute it"], answer: 0, why: "Zero is an open string with no finger pressing it." }],
+      tips: ["Let each note ring before the next one."] },
+    "g1.frets": { title: "Your first fretted notes", goal: "Press a string just behind a fret and get a clear note.", bpm: 60,
+      explain: ["A fret is the metal bar on the neck. Press the string with your fingertip, just behind the fret, not on top of it. Press firmly and keep your thumb behind the neck.", "On the thin B string, fret 1 is C and fret 3 is D. On the high e string, fret 1 is F and fret 3 is G."],
+      steps: [{ say: "Use your index finger for fret 1 and your ring finger for fret 3.", show: { frets: ["2.1", "2.3", "1.1", "1.3"] } }],
+      exercises: [{ name: "B and e strings", type: "tab", seq: "2.0 2.1 2.3 1.0 1.1 1.3" }, { name: "Back down", type: "tab", seq: "1.3 1.1 1.0 2.3 2.1 2.0" }],
+      quiz: [{ q: "Where on the fret should your fingertip press?", options: ["Just behind the fret bar", "On top of the fret bar", "In the middle of the gap"], answer: 0, why: "Just behind the fret gives a clear note with the lightest pressure." }],
+      tips: ["If a note buzzes, move your finger closer to the fret and press a little harder."] },
+    "g2.em": { title: "The Em chord", goal: "Play Em with two fingers.", bpm: 60,
+      explain: ["Em, E minor, is the easiest chord and you only need two fingers. Put your middle finger on the A string at fret 2 and your ring finger on the D string at fret 2. All six strings ring.", "Strum down from the thickest string to the thinnest. Every string should sound clearly with no buzz."],
+      steps: [{ say: "Middle finger on string 5, ring finger on string 4, both at fret 2.", show: { chord: "Em" } }],
+      exercises: [{ name: "Strum Em", type: "chords", seq: "Em:4 Em:4 Em:4 Em:4" }],
+      quiz: [{ q: "How many strings do you strum for Em?", options: ["All six", "Only the top three", "Four"], answer: 0, why: "Em uses all six strings, two of them fretted." }],
+      tips: ["Arch your fingers so they do not touch the strings below.", "Strum slowly and listen for buzzing."] },
+    "g2.am": { title: "The Am chord", goal: "Play Am with three fingers.", bpm: 60,
+      explain: ["Am, A minor, uses three fingers. Index on the B string at fret 1, middle finger on the D string at fret 2, ring finger on the G string at fret 2.", "Do not play the thickest string. Start your strum on the A string, the second thickest."],
+      steps: [{ say: "Index on string 2 fret 1, middle on string 4 fret 2, ring on string 3 fret 2.", show: { chord: "Am" } }],
+      exercises: [{ name: "Strum Am", type: "chords", seq: "Am:4 Am:4 Am:4 Am:4" }],
+      quiz: [{ q: "Which string is left out of Am?", options: ["Low E", "High e", "B"], answer: 0, why: "The lowest string is not part of this shape, so start from the A string." }],
+      tips: ["Keep your thumb behind the neck, not over the top."] },
+    "g2.emam": { title: "Changing between Em and Am", goal: "Change chords without stopping the beat.", bpm: 60,
+      explain: ["A chord change should be smooth. Lift all fingers together, move, and land together. Your middle finger stays on the A or D string area, so use it as an anchor.", "Go slowly. A clean slow change turns into a fast one with practice. A wrong note is not a problem, only stopping is."],
+      steps: [{ say: "Em then Am, four beats each. Look at where the middle finger goes.", show: { chord: "Em" } }],
+      exercises: [{ name: "Four beats each", type: "chords", seq: "Em:4 Am:4 Em:4 Am:4 Em:4 Am:4" }, { name: "Two beats each", type: "chords", seq: "Em:2 Am:2 Em:2 Am:2 Em:2 Am:2 Em:2 Am:2" }],
+      quiz: [{ q: "When the change feels hard, what should you do?", options: ["Slow down", "Press harder", "Stop and start over"], answer: 0, why: "Slow, clean changes build the muscle memory that makes it fast later." }],
+      tips: ["Practise the change without strumming, just the fingers."] },
+    "g2.d": { title: "The D chord", goal: "Play D and use it with Em.", bpm: 60,
+      explain: ["D uses the four thinnest strings. Index finger on the G string at fret 2, middle finger on the high e string at fret 2, ring finger on the B string at fret 3. Start your strum on the D string.", "D and Em are a common pair. Practise the change between them."],
+      steps: [{ say: "The three fingers form a small triangle.", show: { chord: "D" } }],
+      exercises: [{ name: "Em and D", type: "chords", seq: "Em:4 D:4 Em:4 D:4 Em:4 D:4" }, { name: "Em, D and Am", type: "chords", seq: "Em:4 D:4 Am:4 D:4 Em:4 D:4" }],
+      quiz: [{ q: "Which string does D start on?", options: ["D string", "Low E", "A string"], answer: 0, why: "D is played on the four thinnest strings, starting at the D string." }],
+      tips: ["Make a small triangle with the three fingertips."] }
+  };
+  var AUTH_CACHE = {};
+  function curAuthored(id) {
+    if (!AUTH_RAW[id]) return null;
+    if (AUTH_CACHE[id] === undefined) {
+      var sk = CUR_BY_ID[id], r = tValidateLesson(AUTH_RAW[id], sk.inst, sk);
+      AUTH_CACHE[id] = r.lesson ? r.lesson : null;
+      if (r.lesson) r.lesson.source = "built-in";
+    }
+    return AUTH_CACHE[id];
+  }
+
+/* ==== 215-lessons-extra.js ==== */
+  /* ---------- More hand-written lessons (levels 1 to 3). Added to AUTH_RAW; every one is checked by tValidateLesson. ---------- */
+  (function () {
+    function L(title, goal, bpm, explain, steps, exercises, quiz, tips) {
+      return { title: title, goal: goal, bpm: bpm, explain: explain, steps: steps, exercises: exercises, quiz: quiz, tips: tips };
+    }
+    var X = {
+      "p1.black": L("Groups of black keys", "Use the groups of two and three black keys to find C, F, and the sharps.", 60,
+        ["The black keys come in groups of two and groups of three. They are your map, so you never have to count white keys.", "C sits just left of the group of two. F sits just left of the group of three. A black key is named from the white key beside it: the one to its right is a sharp (#), the sharp of the white key on its left."],
+        [{ say: "Find the group of two black keys. These are C# and D#.", show: { notes: ["C#4", "D#4"] } }, { say: "Now the group of three: F#, G# and A#.", show: { notes: ["F#4", "G#4", "A#4"] } }],
+        [{ name: "The group of two", seq: "C#4 D#4 C#4 D#4 C#4 D#4:2" }, { name: "The group of three", seq: "F#4 G#4 A#4 G#4 F#4:2" }],
+        [{ q: "How many black keys are in the first group?", options: ["Two", "Three", "Five"], answer: 0, why: "Groups alternate: two black keys, then three." }, { q: "Which white key sits just left of the group of three black keys?", options: ["F", "C", "A"], answer: 0, why: "F is just left of every group of three." }],
+        ["Use fingers 2 and 3 for black keys; they reach in more easily than the thumb."]),
+      "p1.hand": L("Hand shape and fingers", "Number your fingers 1 to 5 and keep a relaxed, curved hand.", 60,
+        ["Fingers are numbered 1 to 5 on each hand. The thumb is 1 and the little finger is 5. The same numbers apply to the left hand.", "Hold your hand as if resting it on a ball. Your fingertips, not the flats, touch the keys. Let your wrist float level with the keys."],
+        [{ say: "Thumb on C, then one finger for each key up to G.", show: { notes: ["C4", "D4", "E4", "F4", "G4"] } }],
+        [{ name: "Finger by finger", seq: "C4/1 D4/2 E4/3 F4/4 G4/5:2" }, { name: "Down again", seq: "G4/5 F4/4 E4/3 D4/2 C4/1:2" }],
+        [{ q: "Which finger is number 5?", options: ["Little finger", "Thumb", "Ring finger"], answer: 0, why: "Counting from the thumb: 1 thumb, 2 index, 3 middle, 4 ring, 5 little finger." }],
+        ["Shake out your hands before you play.", "If your hand hurts, stop and rest. Playing should feel easy."]),
+      "p2.notes": L("Play the C scale", "Play the notes of the C scale up and down.", 70,
+        ["Notes in music run up as you move right and down as you move left. Up is higher in pitch and down is lower.", "Play the C scale: all the white keys from C to the next C. Say each name as you play it."],
+        [{ say: "Up: C D E F G A B C.", show: { notes: ["C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5"] } }],
+        [{ name: "Up and down", seq: "C4 D4 E4 F4 G4 A4 B4 C5 B4 A4 G4 F4 E4 D4 C4:2" }, { name: "Down and up", seq: "C5 B4 A4 G4 F4 E4 D4 C4 D4 E4 F4 G4 A4 B4 C5:2" }],
+        [{ q: "Moving to the right on the piano makes notes...", options: ["Higher", "Lower", "Louder"], answer: 0, why: "Right is higher in pitch, left is lower." }],
+        ["Say the names out loud. Saying and playing together locks them in."]),
+      "p2.steps": L("Walk and jump", "Play notes that walk by step and notes that jump.", 70,
+        ["A step moves to the next white key, like C to D. A skip jumps over one key, like C to E. A leap jumps further.", "When you read music, steps look like neighbours and skips look like a note with a gap. Seeing this helps you read faster."],
+        [{ say: "Steps: C D E, each next to the other.", show: { notes: ["C4", "D4", "E4"] } }, { say: "Skips: C E G, each one missing a key.", show: { notes: ["C4", "E4", "G4"] } }],
+        [{ name: "Steps", seq: "C4/1 D4/2 E4/3 D4/2 C4/1:2" }, { name: "Skips", seq: "C4/1 E4/3 G4/5 E4/3 C4/1:2" }, { name: "Mixed", seq: "C4/1 D4/2 F4/4 E4/3 G4/5 F4/4 D4/2 C4/1:2" }],
+        [{ q: "C to E is a...", options: ["Skip", "Step", "Repeat"], answer: 0, why: "C to E jumps over D, so it is a skip." }],
+        ["Before you play, say whether each move is a step or a skip."]),
+      "p2.rhythm": L("Short and long notes", "Play notes of one, two and four beats.", 70,
+        ["A quarter note lasts one beat. A half note lasts two beats. A whole note lasts four beats. In this app, :2 means two beats and :4 means four.", "Count out loud. For a half note say 1 and 2 while you hold the key. Do not let go early."],
+        [{ say: "Short, short, long: count 1, 2, then 3 and 4.", show: { notes: ["C4", "C4", "D4"] } }],
+        [{ name: "Quarter and half", seq: "C4 C4 D4:2 E4 E4 D4:2 C4:4" }, { name: "Half and whole", seq: "C4:2 D4:2 E4:2 F4:2 G4:4" }],
+        [{ q: "How many beats is a half note?", options: ["Two", "One", "Four"], answer: 0, why: "A half note lasts half of a four-beat bar: two beats." }],
+        ["Tap the beat with your foot so you can feel the long notes."]),
+      "p2.ode": L("Repeated notes and steps", "Play a melody with repeats and neighbour notes.", 80,
+        ["This famous tune from Beethoven's Ninth Symphony is in the public domain. It is almost all steps, with repeated notes at the start of each phrase.", "Your hand stays in one position. Play it slowly, then play it again a little faster."],
+        [{ say: "It starts with two E notes, then walks up to G.", show: { notes: ["E4", "E4", "F4", "G4"] } }],
+        [{ name: "Ode to Joy", seq: "E4/3 E4/3 F4/4 G4/5 G4/5 F4/4 E4/3 D4/2 C4/1 C4/1 D4/2 E4/3 E4/3:2 D4/2 D4/2:2" }],
+        [{ q: "What is a repeated note?", options: ["The same note played again", "A note a step up", "A louder note"], answer: 0, why: "A repeat plays the same pitch again." }],
+        ["Keep the same finger on the same key when the note repeats."]),
+      "p2.thumb": L("Thumb under", "Cross the thumb under to play a full octave.", 70,
+        ["Your hand only covers five keys. To play a full scale, pass the thumb under your hand after the third finger, so that you can keep going without a jump.", "Move your thumb early, while you play the last key before. Keep your wrist level and quiet."],
+        [{ say: "Fingers 1 2 3, then the thumb goes under for F.", show: { notes: ["C4", "D4", "E4", "F4"] } }],
+        [{ name: "C major scale, right hand", seq: "C4/1 D4/2 E4/3 F4/1 G4/2 A4/3 B4/4 C5/5:2" }, { name: "Back down", seq: "C5/5 B4/4 A4/3 G4/2 F4/1 E4/3 D4/2 C4/1:2" }],
+        [{ q: "After which finger does the thumb go under, going up?", options: ["Finger 3", "Finger 5", "Finger 1"], answer: 0, why: "Play 1 2 3, then the thumb passes under to play the fourth note." }],
+        ["Practise 3 then 1 slowly, on its own, before you play the full scale."]),
+
+      "g1.parts": L("Parts of the guitar", "Name the parts and hold the guitar comfortably.", 60,
+        ["The body holds the sound hole and bridge. The neck has the frets, thin metal bars. The headstock holds the tuning pegs that tighten each string.", "Sit with the guitar resting on your right leg if you are right-handed. The neck points slightly up. Your fretting hand is the left, your strumming hand is the right. Left-handed players do the reverse."],
+        [{ say: "Pluck the thickest string, then the thinnest, to hear the range.", show: { frets: ["6.0", "1.0"] } }],
+        [{ name: "Thick and thin", type: "tab", seq: "6.0 1.0 6.0 1.0 6.0 1.0:2" }],
+        [{ q: "What do the tuning pegs do?", options: ["Tighten and loosen the strings", "Make the guitar louder", "Hold the pick"], answer: 0, why: "Turning a peg changes the string tension, and so the pitch." }, { q: "Where are the frets?", options: ["On the neck", "On the body", "On the headstock"], answer: 0, why: "Frets are the metal bars across the neck." }],
+        ["A strap makes standing practice easier on your back."]),
+      "g1.tune": L("Tuning", "Tune each string with the tuner.", 60,
+        ["Tune before every practice. A guitar that is out of tune makes everything you play sound wrong.", "Open the Tools tab, choose Guitar, and pick a string. Play the open string and turn the peg slowly until the needle sits in the middle. Always tune up to the note from a little below."],
+        [{ say: "From thickest to thinnest: E A D G B e.", show: { frets: ["6.0", "5.0", "4.0", "3.0", "2.0", "1.0"] } }],
+        [{ name: "Check each string", type: "tab", seq: "6.0:2 5.0:2 4.0:2 3.0:2 2.0:2 1.0:2" }],
+        [{ q: "Which way should you approach the note when tuning?", options: ["From below, tightening up", "From above, loosening down", "It does not matter"], answer: 0, why: "Coming up from below keeps the string stable once it reaches pitch." }],
+        ["New strings go out of tune quickly. Tune a few times in the first days."]),
+      "g1.pick": L("Holding the pick", "Play single strings with a relaxed pick.", 60,
+        ["Hold the pick between your thumb and the side of your bent index finger. Only a small tip should show. Do not squeeze hard.", "Strike down on one string at a time. Let your wrist, not your whole arm, do the moving. The note should ring clear."],
+        [{ say: "Play the A string four times with downstrokes.", show: { frets: ["5.0"] } }],
+        [{ name: "One string", type: "tab", seq: "5.0 5.0 5.0 5.0 4.0 4.0 4.0 4.0" }, { name: "Two strings", type: "tab", seq: "5.0 4.0 5.0 4.0 5.0 4.0 5.0 4.0" }],
+        [{ q: "How much of the pick should show past your fingers?", options: ["Just the tip", "Most of it", "None"], answer: 0, why: "A short tip gives control and a clean attack." }],
+        ["A loose grip lets the pick glide instead of snagging."]),
+      "g1.riff": L("Your first riff", "Play a short riff you can show a friend today.", 70,
+        ["A riff is a short pattern that repeats. This one moves on the low E and A strings, using your first, second and third fingers.", "Count four beats and keep it steady. The pattern comes back to the open string, which makes it feel finished."],
+        [{ say: "Open low E, then fret 3 on the same string, and into the A string.", show: { frets: ["6.0", "6.3", "5.0", "5.2"] } }],
+        [{ name: "Riff one", type: "tab", seq: "6.0 6.0 6.3 6.0 5.0 5.2 5.0:2" }, { name: "Riff two", type: "tab", seq: "6.0 6.3 5.0 5.2 5.0 6.3 6.0:2" }],
+        [{ q: "What is a riff?", options: ["A short repeated pattern", "A loud chord", "A kind of pick"], answer: 0, why: "A riff is a short phrase that repeats and defines a song." }],
+        ["Play it slowly until it is even, then speed up one click at a time."]),
+      "g2.g": L("The G and C chords", "Play G and C cleanly.", 60,
+        ["G uses all six strings. Middle finger on the low E string at fret 3, index on the A string at fret 2, and ring finger on the high e string at fret 3. Let the other strings ring open.", "C uses five strings. Ring finger on the A string at fret 3, middle on the D string at fret 2, index on the B string at fret 1. Start your strum on the A string."],
+        [{ say: "Start with G, all six strings.", show: { chord: "G" } }, { say: "Now C. Do not play the thick low E.", show: { chord: "C" } }],
+        [{ name: "G and C", type: "chords", seq: "G:4 C:4 G:4 C:4 G:4 C:4" }, { name: "G, C and Em", type: "chords", seq: "G:4 Em:4 C:4 Em:4 G:4 C:4" }],
+        [{ q: "Which string does C start on?", options: ["The A string", "Low E", "High e"], answer: 0, why: "C leaves out the low E string, so you start with the A string." }],
+        ["Change only your fingers, not your whole hand. Keep your thumb behind the neck."]),
+      "g2.gcd": L("Changing between G, C and D", "Play a three-chord loop.", 60,
+        ["G, C and D are the three main chords of countless songs in the key of G. Learn to move between all three.", "Look for the shortest move. From G to D, your ring finger slides across. From C to G, you can keep a finger close."],
+        [{ say: "Go G, C, D, G.", show: { chord: "G" } }],
+        [{ name: "Slow loop", type: "chords", seq: "G:4 C:4 D:4 G:4 G:4 C:4 D:4 G:4" }, { name: "Two beats each", type: "chords", seq: "G:2 C:2 D:2 G:2 G:2 C:2 D:2 G:2" }],
+        [{ q: "Why learn G, C and D together?", options: ["They are three chords in one key", "They are the loudest", "They use the same fingers"], answer: 0, why: "Many songs use just these three chords, so they unlock a lot of music." }],
+        ["Say each chord name as you change so your brain gets ahead of your hands."]),
+      "g3.down": L("Down strums on the beat", "Strum down on every beat.", 70,
+        ["Rhythm is half of guitar. For now strum down once on each beat. Count 1 2 3 4 as you go.", "Keep the strumming hand moving in a steady swing. Let your wrist lead, as if flicking water from your fingertips."],
+        [{ say: "Four down strums, one on each beat.", show: { chord: "Em" } }],
+        [{ name: "Em, a strum per beat", type: "chords", seq: "Em:1 Em:1 Em:1 Em:1 Em:1 Em:1 Em:1 Em:1" }, { name: "Em and Am", type: "chords", seq: "Em:1 Em:1 Em:1 Em:1 Am:1 Am:1 Am:1 Am:1" }],
+        [{ q: "In this exercise, how many strums are there in each bar?", options: ["Four", "Two", "Eight"], answer: 0, why: "One strum on each of the four beats." }],
+        ["Do not look at your strumming hand. Listen to the pulse."]),
+      "g3.speed": L("Faster chord changes", "Change chords in time at a steady tempo.", 70,
+        ["Chord changes get faster in small steps. First two chords for four beats, then two beats each, then one.", "Your fingers need to prepare the next shape during the last beat of the current one. Think about the next chord early."],
+        [{ say: "Em and Am, getting quicker.", show: { chord: "Am" } }],
+        [{ name: "Speeding up", type: "chords", seq: "Em:4 Am:4 Em:2 Am:2 Em:2 Am:2 Em:1 Am:1 Em:1 Am:1 Em:2 Am:2" }],
+        [{ q: "When should your fingers prepare the next chord?", options: ["During the last beat of the current chord", "After you strum it", "Never; just guess"], answer: 0, why: "Preparing early is the secret to changing in time." }],
+        ["If you fall behind, jump back in on the next bar. Never stop the beat."]),
+      "g3.loop4": L("A four-chord loop", "Play Em C G D.", 70,
+        ["Em, C, G and D make a loop used in a huge number of songs. Four beats each, then around again.", "The loop sounds good because the chords move in a pattern your ear wants to hear again."],
+        [{ say: "Em, C, G, D. Then repeat.", show: { chord: "Em" } }],
+        [{ name: "One time round", type: "chords", seq: "Em:4 C:4 G:4 D:4" }, { name: "Twice round", type: "chords", seq: "Em:4 C:4 G:4 D:4 Em:4 C:4 G:4 D:4" }],
+        [{ q: "What makes a loop useful?", options: ["It repeats so you can play along for a whole song", "It has no chords", "It is very fast"], answer: 0, why: "A repeating chord loop is the base of many songs." }],
+        ["Hum a melody over the loop for fun."]),
+      "g3.song1": L("Your first full song", "Play a whole song from start to finish.", 70,
+        ["A song has sections. This one has a verse and a chorus built from four chords. Play it from the start to the end without stopping.", "If you make a mistake, keep going. A steady beat matters more than a perfect chord."],
+        [{ say: "The verse uses G, D, Em and C.", show: { chord: "G" } }],
+        [{ name: "Verse", type: "chords", seq: "G:4 D:4 Em:4 C:4 G:4 D:4 C:4 C:4" }, { name: "Verse and chorus", type: "chords", seq: "G:4 D:4 Em:4 C:4 G:4 D:4 C:4 C:4 C:4 G:4 D:4 G:4" }],
+        [{ q: "If you miss a chord, what should you do?", options: ["Keep going", "Stop and restart", "Quit the song"], answer: 0, why: "Keeping time matters most. You can fix the chord next time." }],
+        ["Play it along with the metronome in Tools when you are ready."])
+    };
+    Object.keys(X).forEach(function (k) { AUTH_RAW[k] = X[k]; });
+  })();
+
+/* ==== 216-lessons-l34.js ==== */
+  /* ---------- Hand-written lessons for levels 3 and 4 (piano both hands and chords; guitar strumming, big chords, songs). ---------- */
+  (function () {
+    function L(title, goal, bpm, explain, steps, exercises, quiz, tips) {
+      return { title: title, goal: goal, bpm: bpm, explain: explain, steps: steps, exercises: exercises, quiz: quiz, tips: tips };
+    }
+    function C(name, seq) { return { name: name, type: "chords", seq: seq }; }
+    var X = {
+      "p3.lh": L("Left-hand position", "Place the left hand in a five-finger position, C down to G.", 60,
+        ["Your left hand mirrors your right. Rest your little finger (5) on the C below middle C and your thumb (1) on G. The fingers read 5 4 3 2 1 going up.", "The left hand usually plays the low notes: the bass and the chords. Keep your wrist level and your fingertips curved, just like the right hand."],
+        [{ say: "Little finger on C, one finger on each key up to the thumb on G.", show: { notes: ["C3", "D3", "E3", "F3", "G3"] } }],
+        [{ name: "Left hand up", seq: "C3/5 D3/4 E3/3 F3/2 G3/1:2" }, { name: "Left hand down", seq: "G3/1 F3/2 E3/3 D3/4 C3/5:2" }, { name: "Skip around", seq: "C3/5 E3/3 G3/1 E3/3 C3/5:2" }],
+        [{ q: "Which left-hand finger plays the low C in this position?", options: ["Little finger (5)", "Thumb (1)", "Middle finger (3)"], answer: 0, why: "In the left hand the little finger is on the lowest note of the position." }],
+        ["On a small screen turn your phone sideways so the low keys are in view.", "Practise the left hand alone until it feels as easy as the right."]),
+      "p3.bass": L("Bass notes", "Play C and G in the left hand under a melody.", 66,
+        ["The bass is the low note that holds the music up. Two bass notes, C and G, fit under most simple tunes in the key of C.", "Play the bass note on the first beat of each bar, then add the tune on top. Keep the bass steady and quiet so the tune stands out."],
+        [{ say: "C is home. G is the note a fifth above it. Alternate them.", show: { notes: ["C3", "G3"] } }],
+        [{ name: "Root and fifth", seq: "C3/5:2 G3/1:2 C3/5:2 G3/1:2 C3/5:4" }, { name: "Walking bass", seq: "C3 G3 C3 G3 C3 G3 C3:2" }, { name: "Bass with a tune", seq: "C3+E4:2 G3+D4:2 C3+E4:2 G3+D4:2 C3+C4:4" }],
+        [{ q: "Which beat of the bar usually gets the bass note?", options: ["Beat one", "Beat four", "None"], answer: 0, why: "The bass lands on the first beat of the bar and anchors it." }],
+        ["Play the bass note softer than the tune.", "Count 1 2 3 4 and place the bass on 1."]),
+      "p3.lhrh": L("Hands together", "Play one note in each hand at the same time.", 60,
+        ["Playing with both hands is a new skill, like patting your head and rubbing your stomach. Go slowly and play a note in each hand at exactly the same moment.", "On screen, notes joined by a plus sign are played together. Look at both notes first, then press them as one."],
+        [{ say: "Low C and middle C together. One octave apart.", show: { notes: ["C3", "C4"] } }],
+        [{ name: "Octaves", seq: "C3+C4:2 G3+G4:2 C3+C4:4" }, { name: "Bass with a tune", seq: "C3+C4:2 G3+D4:2 C3+E4:2 G3+D4:2 C3+C4:4" }, { name: "Up the steps", seq: "C3+E4 D3+F4 E3+G4 F3+A4 G3+B4 C3+C5:2" }],
+        [{ q: "What does a plus sign between two notes mean?", options: ["Play them together", "Play the first twice", "Skip the second"], answer: 0, why: "Joined notes are pressed at the same moment." }],
+        ["Slow down until both hands land together every time.", "If it breaks, practise each hand alone for a minute."]),
+      "p3.chordC": L("The C major chord", "Play C, E and G together.", 60,
+        ["A chord is three or more notes pressed together. C major is C, E and G. It sounds bright and settled, like the start of a song.", "Use fingers 1, 3 and 5 in the right hand: thumb on C, middle finger on E, little finger on G. Press all three at the same moment and let them ring."],
+        [{ say: "Thumb on C, middle on E, little finger on G.", show: { chord: "C", notes: ["C4", "E4", "G4"] } }],
+        [{ name: "Press the chord", seq: "C4+E4+G4:2 C4+E4+G4:2 C4+E4+G4:4" }, { name: "Notes then chord", seq: "C4 E4 G4 C4+E4+G4:3" }, { name: "Left-hand chord", seq: "C3+E3+G3:2 C3+E3+G3:2 C3+E3+G3:4" }],
+        [{ q: "Which three notes make C major?", options: ["C, E, G", "C, D, E", "C, F, A"], answer: 0, why: "C major is the first, third and fifth notes of the C scale." }],
+        ["Press all three keys together, not one after another.", "Keep your fingers curved so you do not hit neighbour keys."]),
+      "p3.chordG": L("G major and changing chords", "Move smoothly between C and G.", 60,
+        ["G major is G, B and D. To change from C to G without leaping, play G as B, D, G. From C, E, G move down a step: C to B, E to D, and G stays where it is.", "Moving the smallest distance is how pianists change chords smoothly. Lift all your fingers together and land together."],
+        [{ say: "C major, then G major with the smallest movement.", show: { notes: ["C4", "E4", "G4", "B3", "D4"] } }],
+        [{ name: "C to G", seq: "C4+E4+G4:2 B3+D4+G4:2 C4+E4+G4:2 B3+D4+G4:2" }, { name: "Smooth loop", seq: "C4+E4+G4:4 B3+D4+G4:4 C4+E4+G4:4 B3+D4+G4:4" }],
+        [{ q: "What stays in place when changing from C to G this way?", options: ["The G", "The E", "Nothing"], answer: 0, why: "Both chords contain G, so the top finger stays put." }],
+        ["Look for the note both chords share. It stays still."]),
+      "p3.accomp": L("Simple accompaniment", "Play a melody with a chord underneath.", 66,
+        ["Accompaniment is the support under a tune. The right hand plays the melody and the left hand plays a bass note or chord on the first beat of each bar.", "Here the left hand plays C then G under Mary Had a Little Lamb. Start slowly: bass note and first tune note together, then the rest of the bar."],
+        [{ say: "Bass on beat one, tune on top.", show: { notes: ["C3", "E4"] } }],
+        [{ name: "Mary with bass", seq: "C3+E4 D4 C4 D4 C3+E4 E4 E4:2 G3+D4 D4 D4:2 C3+E4 G4 G4:2" }, { name: "Slower, bass only on bar one", seq: "C3+E4 D4 C4 D4 E4 E4 E4:2" }],
+        [{ q: "Which hand usually plays the melody?", options: ["The right", "The left", "Both always"], answer: 0, why: "The right hand carries the tune while the left supports it." }],
+        ["Practise the bass notes alone first, then add the tune.", "Keep the beat even when the hands are busy."]),
+
+      "p4.triads": L("Triads in root position", "Play C, F and G major triads.", 60,
+        ["A triad is a three-note chord. In root position the chord name is the lowest note. C major is C E G, F major is F A C, and G major is G B D.", "These three chords cover a huge number of songs. Play each as one shape with fingers 1, 3, 5."],
+        [{ say: "C, F and G triads, each a stack of three notes.", show: { notes: ["F4", "A4", "C5"] } }],
+        [{ name: "C, F, G", seq: "C4+E4+G4:2 F4+A4+C5:2 G4+B4+D5:2 C4+E4+G4:2" }, { name: "Down and back", seq: "G4+B4+D5:2 F4+A4+C5:2 C4+E4+G4:4" }],
+        [{ q: "Which note is the lowest in a root-position F chord?", options: ["F", "A", "C"], answer: 0, why: "In root position the chord's name note is lowest." }],
+        ["Keep the same hand shape for every triad and just move it."]),
+      "p4.inv": L("Inversions", "Change chords with the smallest movement.", 60,
+        ["An inversion is the same chord with the notes reordered. C E G can also be played E G C or G C E. The chord is the same but your hand moves less.", "Playing F as C F A and G as B D G keeps the hand close to C. This is how real pianists change chords smoothly."],
+        [{ say: "C stays the shape. F moves to C F A. G moves to B D G.", show: { notes: ["C4", "F4", "A4", "B3", "D4", "G4"] } }],
+        [{ name: "Small moves", seq: "C4+E4+G4:2 C4+F4+A4:2 B3+D4+G4:2 C4+E4+G4:2" }, { name: "Round again", seq: "C4+E4+G4:2 C4+F4+A4:2 B3+D4+G4:2 C4+E4+G4:2 C4+F4+A4:2 B3+D4+G4:2 C4+E4+G4:4" }],
+        [{ q: "Why use inversions?", options: ["To move your hand less", "To play louder", "To play faster"], answer: 0, why: "Inversions keep chords close together so changes are smooth." }],
+        ["Play it slowly and watch how little your hand moves."]),
+      "p4.prog": L("The I IV V I progression", "Play the most common chord pattern in any song.", 66,
+        ["In the key of C the chords are C (I), F (IV) and G (V). The pattern C, F, G, C is in a huge number of songs. Your ear will know it.", "Play it with a bass note in the left hand and a chord in the right. Change on every bar and keep the beat steady."],
+        [{ say: "C, F, G, back to C.", show: { notes: ["C4", "F4", "G4"] } }],
+        [{ name: "Right hand only", seq: "C4+E4+G4:4 C4+F4+A4:4 B3+D4+G4:4 C4+E4+G4:4" }, { name: "Bass and chord", seq: "C3+C4+E4+G4:4 F3+C4+F4+A4:4 G3+B3+D4+G4:4 C3+C4+E4+G4:4" }],
+        [{ q: "In the key of C, which chord is the V chord?", options: ["G", "F", "A"], answer: 0, why: "V is the fifth note of the scale, G." }],
+        ["Say the chord names as you play: C, F, G, C."]),
+      "p4.arps": L("Broken chords", "Play the notes of a chord one at a time.", 72,
+        ["A broken chord, or arpeggio, plays the notes of a chord one after another instead of together. It sounds flowing and gentle.", "Play low, middle, high, middle, over and over. The same pattern fits every chord, you only change the notes."],
+        [{ say: "C, E, G, E. Then repeat on F and G.", show: { notes: ["C4", "E4", "G4", "E4"] } }],
+        [{ name: "C chord, broken", seq: "C4 E4 G4 E4 C4 E4 G4 E4" }, { name: "C, F, G", seq: "C4 E4 G4 E4 C4 F4 A4 F4 B3 D4 G4 D4 C4 E4 G4:2" }],
+        [{ q: "What is a broken chord?", options: ["The notes played one at a time", "A chord played wrong", "A chord with a missing note"], answer: 0, why: "A broken chord spreads the notes out in time." }],
+        ["Keep every note the same loudness for a smooth flow."]),
+      "p4.pop": L("Four-chord pop loop", "Play C G Am F as a steady loop.", 72,
+        ["C, G, Am and F is the best-known pop pattern. Hundreds of songs use it. In this order it sounds happy and complete.", "Use the smooth shapes: C as C E G, G as B D G, Am as C E A and F as C F A. Your hand barely moves."],
+        [{ say: "C, G, Am, F in one loop.", show: { notes: ["C4", "E4", "G4", "B3", "D4", "A4"] } }],
+        [{ name: "One time round", seq: "C4+E4+G4:4 B3+D4+G4:4 C4+E4+A4:4 C4+F4+A4:4" }, { name: "Twice round", seq: "C4+E4+G4:4 B3+D4+G4:4 C4+E4+A4:4 C4+F4+A4:4 C4+E4+G4:4 B3+D4+G4:4 C4+E4+A4:4 C4+F4+A4:4" }],
+        [{ q: "How many chords are in this loop?", options: ["Four", "Three", "Six"], answer: 0, why: "C, G, Am and F make four chords." }],
+        ["Play the loop slowly with a steady beat before speeding up."]),
+      "p4.song": L("A full song with a backing track", "Play a whole song from start to finish in time.", 84,
+        ["You now have everything to play a whole song: notes, both hands and chords. The Songs tab has pieces with a backing band for you to play along with.", "Here is part of Ode to Joy. Play it from the start to the end without stopping. When you are ready, open the Songs tab and perform the full piece."],
+        [{ say: "Play the tune from start to finish. Do not stop if you make a mistake.", show: { notes: ["E4", "F4", "G4"] } }],
+        [{ name: "Ode to Joy, part A", seq: "E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 E4:1.5 D4:0.5 D4:2" }, { name: "Ode to Joy, part B", seq: "E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 D4:1.5 C4:0.5 C4:2" }],
+        [{ q: "If you make a mistake in a song, what should you do?", options: ["Keep going", "Stop and restart", "Give up"], answer: 0, why: "Keeping time matters more than one wrong note." }],
+        ["Use Keep time to test yourself, then try the Songs tab."]),
+
+      "g3.downup": L("Down and up strumming", "Strum down on the beat and up in between.", 60,
+        ["Your strumming arm moves like a pendulum. It goes down on the beat and up in between, even when you do not hit the strings on the way up. Counting: 1 and 2 and 3 and 4 and.", "On screen each tap is a down strum on the beat. Keep your hand swinging and add a light up strum on the and if you can."],
+        [{ say: "Down on 1, 2, 3, 4. Keep the arm moving in between.", show: { chord: "Em" } }],
+        [C("Down on every beat", "Em:1 Em:1 Em:1 Em:1 Em:1 Em:1 Em:1 Em:1"), C("Change each bar", "Em:1 Em:1 Em:1 Em:1 Am:1 Am:1 Am:1 Am:1 Em:1 Em:1 Em:1 Em:1")],
+        [{ q: "What does your hand do between the beats?", options: ["Keeps moving", "Stops", "Lifts off"], answer: 0, why: "A steady swinging arm keeps your rhythm even." }],
+        ["Say the count out loud: one and two and three and four and.", "Start slowly. Speed comes from a relaxed wrist."]),
+      "g3.mute": L("Stopping the strum", "Mute the strings to make a rhythm.", 60,
+        ["Silence is part of rhythm. After a strum you can stop the sound by resting the side of your strumming hand on the strings, or by relaxing the pressure of your fretting fingers.", "Long notes ring through the beat. Short notes are cut off. Playing both makes your strumming sound like a real rhythm."],
+        [{ say: "Strum, then stop the sound by touching the strings lightly.", show: { chord: "Em" } }],
+        [C("Short and long", "Em:1 Em:1 Em:2 Em:1 Em:1 Em:2"), C("Muted on beat two", "Am:1 Am:1 Am:2 Em:1 Em:1 Em:2")],
+        [{ q: "How can you stop a chord ringing?", options: ["Touch the strings lightly", "Hit harder", "Press the pick"], answer: 0, why: "A light touch dampens the strings and ends the sound." }],
+        ["Listen for clean stops. A buzzing sound means too much pressure."]),
+
+      "g4.F": L("The F chord", "Play F with a mini barre.", 60,
+        ["F is the first hard chord for most players. Use one finger to press the two thinnest strings at fret 1, called a mini barre, then add the other fingers.", "Press near the fret with the flat of your finger, not the tip. If it buzzes, rotate your finger slightly. Do not worry if it takes weeks. Everyone struggles at first."],
+        [{ say: "Index finger across the thin strings at fret 1, then add the other fingers.", show: { chord: "F" } }],
+        [C("F and C", "F:4 C:4 F:4 C:4"), C("Am, F, C", "Am:4 F:4 C:4 C:4 Am:4 F:4 C:4 C:4")],
+        [{ q: "What is the finger doing in a mini barre?", options: ["Pressing two strings at once", "Muting the bass", "Picking the strings"], answer: 0, why: "One finger lies flat across more than one string." }],
+        ["Practise the shape without strumming first.", "Short daily tries work better than one long session."]),
+      "g4.barre": L("Barre chords", "Play the E-shape barre chord.", 60,
+        ["A barre chord uses one finger to press all six strings across a fret, like a movable capo. The shape then slides up and down the neck to make every chord.", "With the E-shape barre the root is on the low E string. Barre at the 3rd fret and you play Gm, at the 2nd fret you play F#m. The A-shape works the same on the A string."],
+        [{ say: "Press every string with one finger, then add the other fingers.", show: { chord: "Gm" } }],
+        [C("Gm and Cm", "Gm:4 Cm:4 Gm:4 Cm:4"), C("F#m and B", "F#m:4 B:4 F#m:4 B:4")],
+        [{ q: "What makes a barre chord useful?", options: ["The shape moves up the neck", "It needs no fingers", "It only uses open strings"], answer: 0, why: "Slide the shape to any fret to play a different chord." }],
+        ["Keep your thumb behind the neck for leverage.", "Barre chords are tiring. Rest often."]),
+      "g4.power": L("Power chords", "Play two- and three-note power chords.", 80,
+        ["A power chord uses just the root and the fifth, so it sounds strong and neutral. It is the sound behind rock and punk. Easy shapes like E5, A5 and D5 use two or three strings.", "Use your index and ring fingers. Strum only the strings in the shape and mute the rest."],
+        [{ say: "E5 on the three low strings. Move the shape up for A5 and D5.", show: { chord: "E5" } }],
+        [C("Chug", "E5:1 E5:1 E5:2 A5:1 A5:1 A5:2"), C("Power loop", "E5:2 E5:2 A5:2 A5:2 D5:2 D5:2 E5:4")],
+        [{ q: "Which notes make a power chord?", options: ["Root and fifth", "Root and third", "All six strings"], answer: 0, why: "Only the first and fifth notes are played." }],
+        ["Mute the unused strings with the side of your fretting hand."]),
+      "g4.capo": L("Capo and keys", "Change key with a capo.", 66,
+        ["A capo clamps across the neck and raises every string by the same amount. Put it on fret 2 and a G shape sounds like A. You use easy shapes but play in a higher key.", "This lets you match a singer's range without learning hard chords. Put the capo on fret 2 and play the same shapes, then listen to the key change."],
+        [{ say: "Same shapes. With a capo they sound higher.", show: { chord: "G" } }],
+        [C("Shapes in G", "G:4 C:4 D:4 G:4"), C("Shapes with Em", "Em:4 C:4 G:4 D:4")],
+        [{ q: "What does a capo do?", options: ["Raises every string equally", "Makes you play louder", "Tunes the guitar"], answer: 0, why: "It shortens the strings so the pitch rises for every chord." }],
+        ["This app plays without a capo, so the lesson is about the idea. You will hear it on a real guitar."]),
+      "g4.pattern": L("Strumming patterns", "Play a pattern with a pause on beat three.", 70,
+        ["A pattern repeats a rhythm in every bar. Here you strum on beats one, two and four and let beat three be silent. The silence makes the rhythm bounce.", "Count 1 2 3 4 and keep your arm moving through the empty beat. The chord rings through beat three."],
+        [{ say: "Strum on 1, strum on 2, let it ring, strum on 4.", show: { chord: "G" } }],
+        [C("One chord", "G:1 G:2 G:1 G:1 G:2 G:1"), C("Three chords", "G:1 G:2 G:1 C:1 C:2 C:1 D:1 D:2 D:1 G:1 G:2 G:1")],
+        [{ q: "What happens on the beat you skip?", options: ["Your arm keeps moving", "You stop completely", "You strum twice"], answer: 0, why: "The arm keeps swinging so the rhythm stays even." }],
+        ["Say the count: one, two, three, four, but strum only on 1, 2 and 4."]),
+      "g4.play": L("A song with a backing track", "Play a song in time with a beat.", 84,
+        ["The Songs tab has pieces with a backing band: bass and drums play along while you strum. Playing with others builds your timing quickly.", "Here is the verse from Pop Four Loop. Play it from start to finish, then open the Songs tab to perform the full song and get marked."],
+        [{ say: "Verse: G, D, Em, C. Stay in time with the beat.", show: { chord: "G" } }],
+        [C("Verse", "G:2 G:2 D:2 D:2 Em:2 Em:2 C:2 C:2"), C("Chorus", "C:2 C:2 G:2 G:2 D:4 D:4")],
+        [{ q: "What helps most when playing with a backing track?", options: ["Keeping a steady beat", "Playing louder", "Playing faster"], answer: 0, why: "Steady time keeps you with the band." }],
+        ["Use Keep time first, then perform in the Songs tab."])
+    };
+    Object.keys(X).forEach(function (k) { AUTH_RAW[k] = X[k]; });
+  })();
+
+/* ==== 217-lessons-piano58.js ==== */
+  /* ---------- Hand-written piano lessons, levels 5 to 8 ---------- */
+  (function () {
+    function L(title, goal, bpm, explain, steps, exercises, quiz, tips) {
+      return { title: title, goal: goal, bpm: bpm, explain: explain, steps: steps, exercises: exercises, quiz: quiz, tips: tips };
+    }
+    function Q(q, options, why) { return { q: q, options: options, answer: 0, why: why }; }
+    function E(name, seq) { return { name: name, seq: seq }; }
+    var X = {
+      "p5.major": L("Major scales", "Play a major scale in any key you choose.", 70,
+        ["Every major scale follows the same pattern of steps: whole, whole, half, whole, whole, whole, half. Start on any note and follow the pattern and you get a major scale.", "G major has one sharp, F sharp. F major has one flat, B flat. Play each slowly and say the note names. The black keys are part of the pattern."],
+        [{ say: "G major: G A B C D E F-sharp G.", show: { notes: ["G4", "A4", "B4", "C5", "D5", "E5", "F#5", "G5"] } }, { say: "F major: F G A B-flat C D E F.", show: { notes: ["F4", "G4", "A4", "Bb4", "C5", "D5", "E5", "F5"] } }],
+        [E("G major", "G4 A4 B4 C5 D5 E5 F#5 G5:2"), E("F major", "F4 G4 A4 Bb4 C5 D5 E5 F5:2"), E("D major", "D4 E4 F#4 G4 A4 B4 C#5 D5:2")],
+        [Q("Which pattern makes a major scale?", ["Whole, whole, half, whole, whole, whole, half", "Half, half, whole, whole, half, whole, whole", "All half steps"], "Every major scale uses this pattern of whole and half steps.")],
+        ["Play each scale up and down once without looking at your hands.", "Keep your thumb under smoothly when crossing."]),
+      "p5.keys": L("Keys and key signatures", "Know which notes belong to a key.", 66,
+        ["A key is the family of notes a song uses. The key of G uses F sharp instead of F. The key of F uses B flat instead of B. The key signature at the start of written music tells you this.", "The chords in a key come from its notes. In G: G, C and D are the main chords. Playing them with the right notes keeps everything in tune with the key."],
+        [{ say: "In G major, the F is sharp.", show: { notes: ["F#4", "G4"] } }],
+        [E("G major chords", "G4+B4+D5:2 C5+E5+G5:2 D5+F#5+A5:2 G4+B4+D5:2"), E("Notes of G", "G4 A4 B4 C5 D5 B4 G4:2")],
+        [Q("Which note changes in the key of G?", ["F becomes F sharp", "C becomes C sharp", "B becomes B flat"], "G major has one sharp: F sharp.")],
+        ["Learn the keys of C, G and F first. They cover most beginner songs."]),
+      "p5.minor": L("Minor scales", "Play natural minor and find the relative minor.", 66,
+        ["A minor scale sounds sadder than a major scale. A natural minor scale uses all the white keys from A to A. Every major key has a relative minor that shares its notes: C major and A minor are relatives.", "To find the relative minor count down three half steps from the major key. C major gives A minor. G major gives E minor."],
+        [{ say: "A natural minor: all the white keys from A to A.", show: { notes: ["A3", "B3", "C4", "D4", "E4", "F4", "G4", "A4"] } }],
+        [E("A minor", "A3 B3 C4 D4 E4 F4 G4 A4:2"), E("A minor down", "A4 G4 F4 E4 D4 C4 B3 A3:2"), E("C minor", "C4 D4 Eb4 F4 G4 Ab4 Bb4 C5:2")],
+        [Q("What is the relative minor of C major?", ["A minor", "D minor", "G minor"], "Three half steps below C is A, so A minor shares C major's notes.")],
+        ["Play the C major scale then the A minor scale. Notice they use the same keys."]),
+      "p5.roman": L("Chords that go together", "Pick the chords that sound right together in a key.", 66,
+        ["In a major key, chords built on each scale note go together. In C: C, Dm, Em, F, G, Am. We name them with roman numerals: I, ii, iii, IV, V, vi. Capitals are major and lower case are minor.", "Most songs use I, IV, V and vi. Learn these numbers and you can play any song in any key."],
+        [{ say: "The six chords of C major, in order.", show: { notes: ["C4", "E4", "G4"] } }],
+        [E("The family", "C4+E4+G4:2 D4+F4+A4:2 E4+G4+B4:2 F4+A4+C5:2 G4+B4+D5:2 A4+C5+E5:2"), E("I vi IV V", "C4+E4+G4:2 A3+C4+E4:2 F3+A3+C4:2 G3+B3+D4:2")],
+        [Q("What does V mean in the key of C?", ["The G chord", "The F chord", "The A minor chord"], "V is the chord built on the fifth note, G.")],
+        ["Play the family once, slowly, and listen for which chords feel like home and which feel unfinished."]),
+      "p5.trans": L("Transposing", "Move a melody to a new key.", 70,
+        ["Transposing means moving every note of a tune by the same amount so it sits in a new key. Singers often need a different key to match their voice.", "Here Twinkle starts on C. In G it starts on G. Every note shifts the same distance, so the tune is the same but higher or lower."],
+        [{ say: "Same tune, new key: C then G.", show: { notes: ["C4", "G3"] } }],
+        [E("In C", "C4 C4 G4 G4 A4 A4 G4:2"), E("In G", "G3 G3 D4 D4 E4 E4 D4:2")],
+        [Q("What happens to the tune when you transpose it?", ["Every note moves the same amount", "Only the first note moves", "The rhythm changes"], "All notes shift by the same distance so the melody stays the same shape.")],
+        ["Find the start note first, then move step by step the same way."]),
+      "p5.vi": L("I V vi IV in many keys", "Play the pop progression in three keys.", 72,
+        ["I V vi IV is the pop progression. In C it is C, G, Am, F. In G it is G, D, Em, C. In D it is D, A, Bm, G. The pattern is the same, only the starting note changes.", "Practise the three keys until each loop feels easy. The numbers stay the same, so you never need to relearn a song."],
+        [{ say: "Same pattern, three different keys.", show: { notes: ["C4", "G3", "D4"] } }],
+        [E("In C", "C4+E4+G4:2 B3+D4+G4:2 C4+E4+A4:2 C4+F4+A4:2"), E("In G", "G3+B3+D4:2 F#3+A3+D4:2 G3+B3+E4:2 G3+C4+E4:2"), E("In D", "D4+F#4+A4:2 C#4+E4+A4:2 D4+F#4+B4:2 D4+G4+B4:2")],
+        [Q("Which chords make I V vi IV in G?", ["G D Em C", "G C D Em", "G Am C D"], "I is G, V is D, vi is Em, IV is C.")],
+        ["Say the numbers as you play: one, five, six, four."]),
+
+      "p6.gospel": L("Gospel and church chords", "Add sixths and sevenths for a fuller sound.", 66,
+        ["Gospel playing uses richer chords. Add the sixth note to C and you get C6: C E G A. Add the seventh to F and you get Fmaj7: F A C E. These extra notes make the sound warm and full.", "Play four-note chords with your thumb and three fingers. Keep your hand loose and let each chord ring before the next."],
+        [{ say: "C6 is C major with an added A on top.", show: { notes: ["C4", "E4", "G4", "A4"] } }],
+        [E("Fuller chords", "C4+E4+G4+A4:2 F4+A4+C5+E5:2 C4+E4+G4+A4:2 G3+B3+D4+F4:2"), E("Slow worship", "C4+E4+G4+A4:4 F4+A4+C5+E5:4 G3+B3+D4+F4:4 C4+E4+G4+A4:4")],
+        [Q("What does an added sixth do to a chord?", ["Makes it warmer and fuller", "Makes it minor", "Makes it quieter"], "The extra note adds richness without changing the chord's name.")],
+        ["Listen to the top note of each chord. It makes a tune on its own."]),
+      "p6.blues": L("The 12-bar blues", "Play the twelve-bar pattern with a left-hand groove.", 80,
+        ["The twelve-bar blues uses three chords, I, IV and V, in a set order across twelve bars. In C they are C7, F7 and G7. The left hand plays a rolling bass line while the right hand plays chords or a tune.", "Start with the C bass line: C E G A B-flat A G E. Then learn the F and G lines. They have the same shape moved up."],
+        [{ say: "The bass line for the first chord: C E G A, B-flat A G E.", show: { notes: ["C3", "E3", "G3", "A3", "Bb3"] } }],
+        [E("C bass line", "C3 E3 G3 A3 Bb3 A3 G3 E3"), E("C, F, G lines", "C3 E3 G3 A3 Bb3 A3 G3 E3 F3 A3 C4 D4 Eb4 D4 C4 A3 G3 B3 D4 E4 F4 E4 D4 B3")],
+        [Q("How many bars is the blues?", ["Twelve", "Eight", "Sixteen"], "The twelve-bar blues has twelve bars.")],
+        ["Play the bass line steadily and slowly, then add the right hand."]),
+      "p6.ballad": L("Pop ballad patterns", "Play flowing accompaniment under a singer.", 70,
+        ["In a ballad the left hand plays a gentle rolling pattern: low note, then up through the chord and back. It sounds like water flowing under the singer.", "Play low, then fifth, then octave, then fifth again. Keep it soft and even. Change the pattern's starting note for each chord."],
+        [{ say: "Low C, then G, then C above, then G again.", show: { notes: ["C3", "G3", "C4"] } }],
+        [E("Roll on C", "C3 G3 C4 G3 C3 G3 C4 G3"), E("C, Am, F, G", "C3 G3 C4 G3 C3 G3 C4 G3 A2 E3 A3 E3 A2 E3 A3 E3 F2 C3 F3 C3 F2 C3 F3 C3 G2 D3 G3 D3 G2 D3 G3 D3")],
+        [Q("How should a ballad accompaniment feel?", ["Soft and flowing", "Loud and sharp", "Fast and busy"], "It supports the singer without drawing attention.")],
+        ["Play softly. The singer is the star.", "Use the sustain in your mind: let each note ring into the next."]),
+      "p6.afro": L("Afrobeats chords and bass", "Play short chord stabs with a bouncing bass.", 100,
+        ["Afrobeats rhythm bounces. The bass plays a bright pattern and the chords come as short stabs between the beats. The spaces matter as much as the notes.", "Play the bass note, then two quick chord stabs, then the bass again. Use a rest to leave a gap."],
+        [{ say: "Bass, stab, stab, bass.", show: { notes: ["C3", "C4", "E4", "G4"] } }],
+        [E("One bar", "C3:1 C4+E4+G4:0.5 r:0.5 C4+E4+G4:1 C3:1"), E("Two chords", "C3:1 C4+E4+G4:0.5 r:0.5 C4+E4+G4:1 C3:1 F3:1 C4+F4+A4:0.5 r:0.5 C4+F4+A4:1 F3:1")],
+        [Q("What gives Afrobeats chords their bounce?", ["Short stabs and gaps", "Long held chords", "Very loud playing"], "Short chords with spaces between them create a bouncing feel.")],
+        ["Count the gaps. A rest is a beat you keep without playing."]),
+      "p6.swing": L("Swing and shuffle feel", "Play long-short rhythms.", 76,
+        ["Swing turns even notes into long-short pairs, like a skipping rhythm. Instead of tap, tap, tap, tap you feel long, short, long, short.", "Here we write the long note as one and a half beats and the short as half a beat. Real swing is a little looser, so listen and let it breathe."],
+        [{ say: "Long, short, long, short.", show: { notes: ["C4", "D4"] } }],
+        [E("Swing scale", "C4:1.5 D4:0.5 E4:1.5 F4:0.5 G4:1.5 F4:0.5 E4:1.5 D4:0.5 C4:4")],
+        [Q("What is swing?", ["A long-short rhythm", "Playing very fast", "Playing without a beat"], "Swing makes pairs of notes unequal: long then short.")],
+        ["Tap your foot on the beat and let the long note lean into it."]),
+      "p6.comp": L("Comping rhythms", "Play chords in rhythm patterns, not just on the beat.", 80,
+        ["Comping, from accompanying, means playing chords in a rhythm that supports the music. A good pattern keeps moving and leaves space.", "The 3-3-2 pattern splits eight beats into groups of three, three and two. It is used everywhere in pop and Latin music. Play it on any chord."],
+        [{ say: "Three, three, two. Count it out: ONE two three, ONE two three, ONE two.", show: { notes: ["C4", "E4", "G4"] } }],
+        [E("3-3-2 on C", "C4+E4+G4:1.5 C4+E4+G4:1.5 C4+E4+G4:1 C4+E4+G4:1.5 C4+E4+G4:1.5 C4+E4+G4:1"), E("C and F", "C4+E4+G4:1.5 C4+E4+G4:1.5 C4+E4+G4:1 F4+A4+C5:1.5 F4+A4+C5:1.5 F4+A4+C5:1")],
+        [Q("What is comping?", ["Playing chords in a supporting rhythm", "Playing a solo", "Tuning the piano"], "Comping is rhythmic chord playing that supports the music.")],
+        ["Leave space. The best comping does not fill every beat."]),
+
+      "p7.pent": L("The pentatonic scale", "Play the five-note scale that always sounds good.", 76,
+        ["The pentatonic scale has only five notes, so almost everything you play on it sounds good. In C the notes are C D E G A. There is no F or B, the two notes that clash.", "The minor pentatonic starts on A: A C D E G. Use it to make up tunes over minor chords."],
+        [{ say: "C pentatonic: C D E G A.", show: { notes: ["C4", "D4", "E4", "G4", "A4"] } }],
+        [E("C pentatonic", "C4 D4 E4 G4 A4 C5:2"), E("A minor pentatonic", "A3 C4 D4 E4 G4 A4:2"), E("Free pattern", "E4 G4 A4 G4 E4 D4 C4:2")],
+        [Q("How many notes are in a pentatonic scale?", ["Five", "Seven", "Twelve"], "Penta means five.")],
+        ["Try making up your own pattern on these five notes."]),
+      "p7.ear": L("Hear intervals", "Name intervals by ear.", 70,
+        ["An interval is the distance between two notes. A third sounds sweet, a fifth sounds open and strong, and an octave sounds like the same note higher.", "Press Hear it, listen with your eyes closed, then try to play the pair yourself. Notice how each distance feels."],
+        [{ say: "C to E is a third. C to G is a fifth. C to C is an octave.", show: { notes: ["C4", "E4", "G4", "C5"] } }],
+        [E("Third, fifth, octave", "C4 E4 C4 G4 C4 C5:2"), E("Together", "C4+E4:2 C4+G4:2 C4+C5:4")],
+        [Q("Which interval sounds like the same note higher?", ["Octave", "Third", "Fifth"], "An octave doubles the pitch so the note repeats higher.")],
+        ["Sing each note back before you play it. It trains your ear fast."]),
+      "p7.seventh": L("Seventh chords", "Play and recognise seventh chords.", 66,
+        ["A seventh chord adds one more note, the seventh, above a triad. Cmaj7 is C E G B and sounds dreamy. C7 is C E G B-flat and sounds bluesy and wants to move on.", "Play each chord and listen to its colour. Major seventh sounds smooth. Dominant seventh sounds restless."],
+        [{ say: "Cmaj7 is C E G B. It sounds dreamy.", show: { notes: ["C4", "E4", "G4", "B4"] } }],
+        [E("A smooth loop", "C4+E4+G4+B4:4 F4+A4+C5+E5:4 G3+B3+D4+F4:4 C4+E4+G4+B4:4"), E("Minor sevenths", "A3+C4+E4+G4:4 D4+F4+A4+C5:4 G3+B3+D4+F4:4 C4+E4+G4+B4:4")],
+        [Q("Which chord sounds bluesy and restless?", ["C7", "Cmaj7", "C"], "The dominant seventh has a tension that wants to move.")],
+        ["Compare the C chord with the same chord plus the seventh to hear the difference."]),
+      "p7.improv": L("Improvise over a loop", "Make up a melody over a chord loop.", 80,
+        ["To improvise, play a chord loop and make up a tune on top using the pentatonic scale. You cannot play a wrong note if you stay on the scale.", "Start with long notes. Then add shorter ones. Repeat a short idea and change it slightly. This is how melodies get made."],
+        [{ say: "Play the loop, then make up your own tune with C, D, E, G and A.", show: { notes: ["C4", "D4", "E4", "G4", "A4"] } }],
+        [E("Example tune", "G4 A4 C5 A4 G4 E4 D4:2 E4 G4 A4 G4 E4 D4 C4:4"), E("Chord loop", "C3+E3+G3:4 A2+C3+E3:4 F2+A2+C3:4 G2+B2+D3:4")],
+        [Q("What note rule helps you improvise safely?", ["Stay on the pentatonic scale", "Play only the black keys", "Play fast"], "Pentatonic notes fit the chords and keep it sounding good.")],
+        ["Record yourself or play it twice. The second time will be better."]),
+      "p7.answer": L("Call and answer", "Answer a short phrase with a new one.", 72,
+        ["Call and answer is a conversation in music. One phrase asks and the next replies, like a question and answer. The reply uses similar notes but ends differently.", "Play the call, then the answer. The call ends away from home and the answer ends back on C."],
+        [{ say: "The call goes up. The answer comes back down.", show: { notes: ["C4", "E4", "G4"] } }],
+        [E("Call and answer", "C4 E4 G4 E4 D4:2 r:2 D4 F4 A4 F4 C4:2"), E("Your turn", "E4 G4 A4 G4 E4:2 r:2 A4 G4 E4 D4 C4:2")],
+        [Q("Where should the answer phrase end?", ["Back home on C", "Anywhere", "On the loudest note"], "The answer resolves the question.")],
+        ["Leave a short silence between the call and the answer."]),
+      "p7.voicing": L("Richer voicings", "Spread chords across both hands.", 66,
+        ["A voicing is how you arrange a chord's notes. Spreading the notes across both hands, with root and fifth in the left and the rest in the right, sounds bigger than a close block of notes.", "Play the root and fifth low, then the third and octave high. The wide spacing sounds like a full band."],
+        [{ say: "Root and fifth in the left, third and octave in the right.", show: { notes: ["C3", "G3", "E4", "C5"] } }],
+        [E("Spread chords", "C3+G3+E4+C5:4 F3+C4+A4+C5:4 G3+D4+B4+D5:4 C3+G3+E4+C5:4")],
+        [Q("What does spreading a chord across two hands do?", ["Makes it sound bigger", "Makes it quieter", "Changes its name"], "Wide voicings fill the space and sound richer.")],
+        ["Practise one chord at a time, then change slowly."]),
+
+      "p8.write": L("Write a four-bar melody", "Write a melody that starts and ends in the right place.", 72,
+        ["A good four-bar melody has a question and an answer. Bars one and two ask and bars three and four reply and end on home, C.", "Pick a rhythm and repeat it. Use steps and small jumps. End on a long note. Here is an example. Change a few notes and make it yours."],
+        [{ say: "Start on C, move up, come back, and end on C.", show: { notes: ["C4", "E4", "G4"] } }],
+        [E("Example", "C4 E4 G4 E4 D4 F4 A4 F4 E4 G4 E4 D4 C4:4"), E("Variation", "E4 G4 A4 G4 E4 D4 C4 D4 E4 D4 C4 D4 C4:4")],
+        [Q("Where should a four-bar melody end?", ["Home, on C", "On any note", "On the highest note"], "Ending on the home note makes it feel finished.")],
+        ["Hum your melody first, then find it on the keys."]),
+      "p8.harm": L("Harmonise your melody", "Add chords under your melody.", 72,
+        ["Harmonising means choosing chords that fit your tune. Look at the notes in each bar and pick the chord that contains most of them. Notes C, E, G fit C. Notes D, F, A fit Dm.", "Start with I, IV and V. Play the chord on the first beat of the bar and the tune on top."],
+        [{ say: "Match each bar to a chord that has its notes.", show: { notes: ["C3", "E4", "G4"] } }],
+        [E("Melody with chords", "C3+C4 E4 G4 E4 F3+D4 F4 A4 F4 G3+E4 G4 E4 D4 C3+C4:4")],
+        [Q("How do you choose a chord for a bar?", ["Pick one that contains the melody's notes", "Pick a random one", "Always use C"], "The chord should share notes with the melody.")],
+        ["If two chords fit, choose the one that gives you a smoother change."]),
+      "p8.form": L("Song form", "Plan a verse, chorus and bridge.", 72,
+        ["Songs have sections. The verse tells the story, the chorus is the main hook, and the bridge gives a change. A common plan: verse, chorus, verse, chorus, bridge, chorus.", "Make the chorus higher or stronger than the verse. Make the bridge use a new chord to feel different."],
+        [{ say: "Verse, chorus, bridge. Each one has its own mood.", show: { notes: ["C4", "G4"] } }],
+        [E("Verse then chorus", "C4+E4+G4:4 F4+A4+C5:4 C4+E4+G4:4 G3+B3+D4:4 F4+A4+C5:4 G3+B3+D4:4 C4+E4+G4:4 C4+E4+G4:4")],
+        [Q("Which section is usually the main hook?", ["Chorus", "Verse", "Intro"], "The chorus is the part people remember and sing.")],
+        ["Write your plan on paper first: V, C, V, C, B, C."]),
+      "p8.arrange": L("Play with a steady beat", "Play your song along with the metronome at a steady tempo.", 80,
+        ["Good playing is steady. Use the Keep time mode or the metronome in Tools to check that your tempo does not rush or drag.", "Play a short loop over and over, then slowly raise the speed. Start slow enough to play it perfectly."],
+        [{ say: "Turn on Keep time and play along with the click.", show: { notes: ["C4"] } }],
+        [E("Steady quarter notes", "C4 E4 G4 E4 C4 E4 G4 E4 C4 E4 G4 E4 C4 E4 G4:2"), E("Steady chords", "C4+E4+G4:2 F4+A4+C5:2 G3+B3+D4:2 C4+E4+G4:2")],
+        [Q("What does the metronome help with?", ["Keeping a steady tempo", "Tuning", "Playing louder"], "A metronome gives you a steady click to match.")],
+        ["Raise the speed a little at a time. Never speed up when it still has mistakes."]),
+      "p8.record": L("Perform it", "Play your song from start to finish without stopping.", 80,
+        ["A performance means playing the whole piece without stopping, even when you make a mistake. Keep going. The audience, or you, will barely notice a small slip.", "Pick a song from the Songs tab. Play it through twice, then perform it once for a mark."],
+        [{ say: "Play the whole piece through. Do not stop.", show: { notes: ["C4"] } }],
+        [E("Run-through", "E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 E4:1.5 D4:0.5 D4:2")],
+        [Q("What should you do after a mistake in a performance?", ["Keep going", "Start again", "Stop playing"], "Keep the beat and carry on.")],
+        ["Open the Songs tab and aim for gold."]),
+      "p8.release": L("Finish an original song", "Complete and share a song of your own.", 80,
+        ["Finishing a song means choosing the melody, chords and form, then playing it through from start to end. It does not need to be perfect. Finished is better than perfect.", "Use a pattern you know: a four-bar melody, I V vi IV chords, verse and chorus. Play it for someone."],
+        [{ say: "Put it together: melody, chords, form.", show: { notes: ["C4", "G4"] } }],
+        [E("Song skeleton", "C4+E4+G4:4 B3+D4+G4:4 C4+E4+A4:4 C4+F4+A4:4 C4+E4+G4:4 B3+D4+G4:4 C4+E4+A4:4 C4+F4+A4:4")],
+        [Q("What matters most when finishing a song?", ["Playing it through to the end", "Making it perfect", "Making it long"], "A finished song teaches more than an endless draft.")],
+        ["Share it with a friend. Their feedback helps you improve."])
+    };
+    Object.keys(X).forEach(function (k) { AUTH_RAW[k] = X[k]; });
+  })();
+
+/* ==== 218-lessons-guitar58.js ==== */
+  /* ---------- Hand-written guitar lessons, levels 5 to 8 ---------- */
+  (function () {
+    function L(title, goal, bpm, explain, steps, exercises, quiz, tips) {
+      return { title: title, goal: goal, bpm: bpm, explain: explain, steps: steps, exercises: exercises, quiz: quiz, tips: tips };
+    }
+    function Q(q, options, why) { return { q: q, options: options, answer: 0, why: why }; }
+    function C(name, seq) { return { name: name, type: "chords", seq: seq }; }
+    function T(name, seq) { return { name: name, type: "tab", seq: seq }; }
+    var X = {
+      "g5.neck": L("Find any note on the neck", "Find any note on the low E and A strings.", 70,
+        ["On every string each fret is one half step higher. On the low E string the natural notes sit at frets 0 (E), 1 (F), 3 (G), 5 (A), 7 (B), 8 (C), 10 (D) and 12 (E). The A string is the same pattern shifted: 0 (A), 2 (B), 3 (C), 5 (D), 7 (E).", "Learn the low E and A strings and you can find any bass note for any chord. Name each note as you play it."],
+        [{ say: "Low E string: E F G A B.", show: { frets: ["6.0", "6.1", "6.3", "6.5", "6.7"] } }, { say: "A string: A B C D E.", show: { frets: ["5.0", "5.2", "5.3", "5.5", "5.7"] } }],
+        [T("Low E string", "6.0 6.1 6.3 6.5 6.7:2"), T("A string", "5.0 5.2 5.3 5.5 5.7:2"), T("Same notes, two strings", "6.5 5.0 6.7 5.2 6.8 5.3:2")],
+        [Q("Which note is at the 3rd fret of the low E string?", ["G", "F", "A"], "Low E, F, then G at fret 3.")],
+        ["Say each note name as you play it.", "Notice the same note appears in two places: fret 5 on low E is the open A string."]),
+      "g5.major": L("Major scale shapes", "Play a major scale in one position.", 76,
+        ["A scale shape on guitar is a pattern of frets that you can slide anywhere. The C major scale in one position uses three strings and frets 2 to 5. Play it up and down.", "Use one finger per fret in the box so your hand does not need to jump. This one shape in any position gives you every major scale."],
+        [{ say: "C major in one position: C D E F G A B C.", show: { frets: ["5.3", "5.5", "4.2", "4.3", "4.5", "3.2", "3.4", "3.5"] } }],
+        [T("C major up", "5.3 5.5 4.2 4.3 4.5 3.2 3.4 3.5:2"), T("C major down", "3.5 3.4 3.2 4.5 4.3 4.2 5.5 5.3:2"), T("G major", "6.3 6.5 5.2 5.3 5.5 4.2 4.4 4.5:2")],
+        [Q("Why learn a scale shape?", ["You can slide it to any key", "It makes you louder", "It tunes the guitar"], "Slide the same pattern up or down the neck to change key.")],
+        ["Take it slowly and keep your fingers close to the strings."]),
+      "g5.pent": L("Minor pentatonic box", "Play the first pentatonic box.", 80,
+        ["The minor pentatonic box is the most used shape in rock and blues. At the 5th fret it is A minor pentatonic: two notes on each string, frets 5 and 7 or 5 and 8.", "Play it up and down slowly. Learn the shape by heart and you can solo over any minor chord."],
+        [{ say: "Two notes per string, starting at the 5th fret.", show: { frets: ["6.5", "6.8", "5.5", "5.7", "4.5", "4.7"] } }],
+        [T("Box up", "6.5 6.8 5.5 5.7 4.5 4.7 3.5 3.7 2.5 2.8 1.5 1.8:2"), T("Box down", "1.8 1.5 2.8 2.5 3.7 3.5 4.7 4.5 5.7 5.5 6.8 6.5:2")],
+        [Q("How many notes per string are in the box?", ["Two", "Three", "Five"], "Pentatonic boxes use two notes on each string.")],
+        ["Use your index finger for fret 5 and your little finger for fret 8."]),
+      "g5.shapes": L("Chord shapes in more places", "See the same chord in a second place.", 66,
+        ["Most chords can be played in two or more places on the neck. A is an open chord, but the barre version, called B when moved up two frets, uses the same A-shape. Learn the shapes and you can play any chord.", "Play the A-shape barre at different frets. The shape stays the same and only the root changes."],
+        [{ say: "The A shape. Open for A, barred two frets higher for B.", show: { chord: "B" } }],
+        [C("A and B", "A:4 B:4 A:4 B:4"), C("E-shape barre", "F#m:4 Gm:4 F#m:4 Gm:4")],
+        [Q("What changes when you slide a barre shape up the neck?", ["The chord name", "The shape", "The number of fingers"], "The shape stays the same. Only the root changes.")],
+        ["Practise one shape at several frets before learning a new shape."]),
+      "g5.family": L("Chords that go together", "Know which chords belong together in a key.", 72,
+        ["Chords that belong to one key go together. In G major the family is G, Am, Bm, C, D, Em. Most songs in G use G, C, D and Em. Learn a family and you can pick chords for any song in that key.", "The key of C: C, Dm, Em, F, G, Am. The key of D: D, Em, F#m, G, A, Bm."],
+        [{ say: "The G family: G, Am, Bm, C, D, Em.", show: { chord: "G" } }],
+        [C("G family", "G:2 Am:2 Bm:2 C:2 D:2 Em:2 G:4"), C("A common pattern", "G:4 Em:4 C:4 D:4")],
+        [Q("Which chord is in the key of G?", ["D", "F", "Bb"], "D is the fifth chord in G major.")],
+        ["Pick any two chords from the family and make a song."]),
+      "g5.trans": L("Change key", "Move a song to a new key with a capo.", 72,
+        ["To change a song's key you move every chord up or down by the same amount. G, C, D, G becomes D, G, A, D if you move up a fifth. A capo does the same thing without changing the shapes.", "Singers often need a lower or higher key. Practise the same song in two keys."],
+        [{ say: "Same pattern, new key.", show: { chord: "D" } }],
+        [C("In G", "G:4 C:4 D:4 G:4"), C("In D", "D:4 G:4 A:4 D:4")],
+        [Q("What stays the same when you change key?", ["The pattern of chord numbers", "The chord names", "The notes"], "I IV V stays I IV V in every key.")],
+        ["Count the distance between the old and new starting chords and move all chords by that much."]),
+
+      "g6.fingerpick": L("A fingerpicking pattern", "Pick the strings of a chord one at a time.", 70,
+        ["Fingerpicking plays the strings of a chord one at a time instead of strumming. Your thumb plays the low strings and your fingers play the high strings.", "A common pattern on Am: thumb on the A string, then the G, B and G strings. Repeat it smoothly and keep the chord held down."],
+        [{ say: "Thumb on A string, then G, B, G.", show: { frets: ["5.0", "3.2", "2.1", "3.2"] } }],
+        [T("Am pattern", "5.0 3.2 2.1 3.2 1.0 3.2 2.1 3.2"), T("Am to Em", "5.0 3.2 2.1 3.2 1.0 3.2 2.1 3.2 6.0 3.0 2.0 3.0 1.0 3.0 2.0 3.0")],
+        [Q("Which finger plays the low strings in fingerpicking?", ["The thumb", "The little finger", "The index"], "The thumb handles the bass strings.")],
+        ["Keep the chord shape still while the picking hand moves."]),
+      "g6.ballad": L("Ballad arpeggios", "Play flowing arpeggios under a singer.", 66,
+        ["An arpeggio picks the notes of a chord one by one and lets them ring together. It sounds like a harp. Hold the chord shape and pick low to high and back.", "Play one note per beat, evenly. Change chords on the first note of each bar."],
+        [{ say: "Pick the strings of G: low to high and back.", show: { chord: "G" } }],
+        [T("G arpeggio", "6.3 4.0 3.0 2.0 1.3 2.0 3.0 4.0"), T("G then C", "6.3 4.0 3.0 2.0 1.3 2.0 3.0 4.0 5.3 4.2 3.0 2.1 1.0 2.1 3.0 4.2")],
+        [Q("What is an arpeggio?", ["A chord played one note at a time", "A very fast strum", "A tuning method"], "The notes of a chord are played one after another.")],
+        ["Let the notes ring into each other for a smooth sound."]),
+      "g6.blues": L("Blues shuffle", "Play the 12-bar blues shuffle.", 84,
+        ["The blues uses E7, A7 and B7 in a twelve-bar pattern. A shuffle plays the beat long-short, long-short. Strum each chord with a strong pulse and let the rhythm skip.", "The pattern: four bars of E7, two of A7, two of E7, one of B7, one of A7, one of E7, one of B7. Learn the order by heart."],
+        [{ say: "E7, A7, B7. The three chords of the blues in E.", show: { chord: "E7" } }],
+        [C("The first eight bars", "E7:2 E7:2 E7:2 E7:2 E7:2 E7:2 E7:2 E7:2 A7:2 A7:2 A7:2 A7:2 E7:2 E7:2 E7:2 E7:2"), C("The turnaround", "B7:2 B7:2 A7:2 A7:2 E7:2 E7:2 B7:4")],
+        [Q("How many bars is the 12-bar blues?", ["Twelve", "Eight", "Sixteen"], "The name tells you: twelve bars.")],
+        ["Count the bars out loud. Knowing where you are in the form is the key to blues."]),
+      "g6.funk": L("Funk strumming", "Strum sixteenth notes with muting.", 90,
+        ["Funk uses short, snappy strums. The strumming hand keeps moving all the time, but you let many strums be muted, so only some notes sound. The mute makes a percussive chop.", "Use a seventh chord like Em7 or Am7. Play short strums and stop the sound quickly with your fretting hand."],
+        [{ say: "Short chops on Em7. Stop the sound after each one.", show: { chord: "Em7" } }],
+        [C("Chop on E minor", "Em7:1 Em7:1 Em7:2 Em7:1 Em7:1 Em7:2"), C("Two chords", "Em7:1 Em7:1 Em7:2 Am7:1 Am7:1 Am7:2")],
+        [Q("What gives funk strumming its snap?", ["Short, muted strums", "Long ringing chords", "Very slow tempo"], "The muted chops create a percussive sound.")],
+        ["Relax your fretting hand quickly after each strum to stop the sound."]),
+      "g6.afro": L("Afrobeat guitar groove", "Play short, bright, interlocking parts.", 100,
+        ["Afrobeat guitar plays short, bright, repeating patterns. The notes are quick and the gaps are part of the groove. The guitar locks with the drums and bass.", "Play small chord chops with rests. Make each one short and crisp, and keep the pattern steady."],
+        [{ say: "Short, bright chops with gaps between them.", show: { chord: "G" } }],
+        [C("Chop pattern", "G:1 r:1 C:1 r:1 G:1 r:1 D:1 r:1"), C("Quick chops", "G:1 G:1 r:1 C:1 G:1 G:1 r:1 D:1")],
+        [Q("What matters as much as the notes in this groove?", ["The gaps", "Loud playing", "Long notes"], "The gaps give the groove its bounce.")],
+        ["Keep your strumming hand moving through the gaps."]),
+      "g6.reggae": L("Offbeat chops", "Play chords on the offbeat.", 80,
+        ["Reggae guitar plays the chord on the offbeat, the beats between the counts. Count one and two and three and four and, and play on each and. The drums and bass hold the beat and the guitar skanks above them.", "On screen the gaps are rests. Play only on beats two and four. Short chops, lightly held."],
+        [{ say: "Rest on one and three. Play on two and four.", show: { chord: "Am" } }],
+        [C("Offbeat Am", "r:1 Am:1 r:1 Am:1 r:1 Am:1 r:1 Am:1"), C("Two chords", "r:1 Em:1 r:1 Em:1 r:1 Am:1 r:1 Am:1")],
+        [Q("On which beats do you play in a basic reggae skank?", ["Two and four", "One and three", "Every beat"], "Reggae plays on the offbeats.")],
+        ["Count out loud. The empty beats are the groove."]),
+
+      "g7.bend": L("Bends and slides", "Bend a string up to pitch and slide between notes.", 70,
+        ["A bend pushes a string sideways so the pitch rises. A slide moves one finger along the string from one fret to another. Both make a guitar sing like a voice.", "On a real guitar, bend the 7th fret up until it matches the 9th fret. On screen you play both notes so you hear the target. A slide is the same: the second note is where you land."],
+        [{ say: "Play fret 7, then fret 9. That is what a two-fret bend should sound like.", show: { frets: ["3.7", "3.9"] } }],
+        [T("Bend target", "3.7 3.9 3.7 3.9:2"), T("Slide up", "3.5 3.7 3.5 3.7 3.5 3.7:2")],
+        [Q("What is a bend?", ["Pushing a string sideways to raise pitch", "Moving the capo", "Muting a string"], "Pushing the string tightens it so the note goes up.")],
+        ["On a real guitar, bend with your whole hand, not just one finger.", "Always check a bend against the target note."]),
+      "g7.hammer": L("Hammer-ons and pull-offs", "Play smooth runs with the fretting hand.", 76,
+        ["A hammer-on plays a second note by banging a finger onto the string without picking. A pull-off plays a lower note by pulling the finger off with a small flick. Both make notes flow smoothly.", "Pick the first note, hammer on to the second, then pull off back. It works best on fast pairs of notes."],
+        [{ say: "Fret 5 then 7 on the same string, hammered on.", show: { frets: ["2.5", "2.7"] } }],
+        [T("Hammer and pull", "2.5:0.5 2.7:0.5 2.5:0.5 2.7:0.5 2.5 2.8 2.5:2"), T("Run", "1.5:0.5 1.7:0.5 1.5:0.5 1.8:0.5 2.5:0.5 2.7:0.5 2.5:0.5 2.8:0.5")],
+        [Q("How is a hammer-on played?", ["Fret a note without picking", "Pick twice", "Mute the string"], "The finger hits the string hard enough to sound.")],
+        ["Use firm, quick finger movements and keep the fingertip close to the fret."]),
+      "g7.solo": L("A first pentatonic solo", "Play a short solo over a loop.", 84,
+        ["A solo is a melody made from a scale. With the minor pentatonic box you can build a solo that fits over an Am loop. Start with a simple idea, repeat it, then change it.", "Play a short phrase twice and end it on the home note, A. Short and singable beats long and fast."],
+        [{ say: "Use the box and end on A.", show: { frets: ["1.5", "1.8", "2.5", "2.8"] } }],
+        [T("A short solo", "1.5 1.8 1.5 2.8 2.5 3.7 3.5:2 1.5 1.8 1.5 2.8 2.5 3.7 3.5:2"), C("The loop to play over", "Am:4 G:4 F:4 G:4")],
+        [Q("What makes a good simple solo?", ["A phrase you repeat and change", "As many notes as possible", "Only high notes"], "A repeated and changed idea sounds musical.")],
+        ["Sing the phrase in your head before you play it."]),
+      "g7.improv": L("Improvise over a loop", "Make up a melody over chords.", 84,
+        ["Improvising means making music up as you play. Over an Am G F G loop, use the A minor pentatonic box. Any note in the box sounds right.", "Start with one long note, then a short phrase. Leave gaps. Repeat a phrase you like, then change one note."],
+        [{ say: "Stay in the box and listen to the chords.", show: { frets: ["1.5", "1.8", "2.5", "2.8", "3.5", "3.7"] } }],
+        [T("A starter phrase", "1.5:2 2.8 2.5 3.7 3.5:2 1.5:2 2.5 3.7 3.5:2"), C("The loop", "Am:4 G:4 F:4 G:4")],
+        [Q("What can you do if you are stuck improvising?", ["Repeat a short phrase", "Stop playing", "Play faster"], "Repeating gives you time to think and shapes your solo.")],
+        ["Record a loop and play over it."]),
+      "g7.ear": L("Hear intervals", "Name intervals by ear.", 70,
+        ["An interval is the distance between two notes. A fourth is five frets away on the same string, a fifth is seven frets. Songs use these distances over and over.", "Play each pair and listen. Try to sing the second note before you play it."],
+        [{ say: "Fourth: open A to the 5th fret. Fifth: open A to the 7th fret.", show: { frets: ["5.0", "5.5", "5.7"] } }],
+        [T("Fourth and fifth", "5.0 5.5 5.0 5.7 5.0 5.5 5.7:2")],
+        [Q("How many frets higher is a fifth?", ["Seven", "Five", "Twelve"], "A perfect fifth is seven half steps, or seven frets.")],
+        ["Sing the interval first, then play to check."]),
+      "g7.seventh": L("Seventh chords", "Play and recognise seventh chords.", 66,
+        ["Seventh chords add a fourth note for colour. Cmaj7 is smooth and dreamy. Am7 is warm and mellow. G7 is bluesy and wants to move. Learn these three and you can colour any song.", "Play each chord and listen to its colour. Try to hear the difference between major and dominant sevenths."],
+        [{ say: "Am7, Dmaj7 and Cmaj7: warm, smooth and dreamy.", show: { chord: "Am7" } }],
+        [C("A smooth loop", "Am7:4 D7:4 Gmaj7:4 Cmaj7:4"), C("Bluesy", "G7:4 C7:4 G7:4 D7:4")],
+        [Q("Which chord sounds dreamy and smooth?", ["Cmaj7", "G7", "E7"], "Major sevenths sound smooth, dominant sevenths sound restless.")],
+        ["Compare a chord with its seventh version to hear the new note."]),
+
+      "g8.write": L("Write a riff", "Write a riff that repeats.", 80,
+        ["A riff is a short pattern that repeats and defines a song. The best riffs are simple: a few notes, a strong rhythm. Start on a note you know and move by steps.", "Here is an example. Play it, then change one note and make it your own."],
+        [{ say: "Four notes, a short pattern that repeats.", show: { frets: ["5.0", "5.2", "5.3", "5.2"] } }],
+        [T("An example riff", "5.0:0.5 5.0:0.5 5.3 5.2 5.0 5.0:0.5 5.0:0.5 5.3 5.5 5.3"), T("A variation", "5.0:0.5 5.0:0.5 5.3 5.5 5.7 5.5 5.3 5.2")],
+        [Q("What makes a good riff?", ["A short pattern that repeats", "A long complicated line", "Only chords"], "A riff is memorable because it is short and repeated.")],
+        ["If it is hard to play, it is probably too complicated. Simplify."]),
+      "g8.harm": L("Chords for your song", "Choose chords that fit your melody.", 76,
+        ["Chords support a tune. Look at the notes of your melody and choose chords that share them. A tune made of G, B and D fits the G chord. A tune with C, E and G fits C.", "Start with chords from one key. G, C, D and Em fit most tunes in G."],
+        [{ say: "Pick the chord that has the melody's notes.", show: { chord: "G" } }],
+        [C("Try these", "G:4 Em:4 C:4 D:4"), C("Or these", "G:4 D:4 Em:4 C:4")],
+        [Q("How do you pick a chord to go under a melody?", ["Choose one that shares its notes", "Pick at random", "Always play G"], "Shared notes make the chord fit.")],
+        ["Play the melody and chords together and listen for clashes."]),
+      "g8.form": L("Song form", "Plan a verse, chorus and bridge.", 76,
+        ["A song has sections: the verse tells the story, the chorus has the hook and the bridge gives a change. Plan the order, like verse, chorus, verse, chorus, bridge, chorus.", "Use different chords in the bridge so it feels like a change."],
+        [{ say: "Verse, chorus, bridge.", show: { chord: "G" } }],
+        [C("Verse and chorus", "G:4 D:4 Em:4 C:4 C:4 G:4 D:4 D:4")],
+        [Q("Which section changes the mood of a song?", ["The bridge", "The verse", "The intro"], "The bridge gives a contrast before the final chorus.")],
+        ["Write your plan down: V, C, V, C, B, C."]),
+      "g8.arrange": L("Play with a steady beat", "Play your song along with the metronome at a steady tempo.", 80,
+        ["Playing steadily matters more than playing fast. Use Keep time or the metronome in Tools. Play a short loop until it is clean, then raise the speed a little.", "A steady strum with clean changes sounds better than a fast, messy one."],
+        [{ say: "Turn on Keep time and match the click.", show: { chord: "G" } }],
+        [C("Steady loop", "G:4 C:4 D:4 G:4 G:4 C:4 D:4 G:4")],
+        [Q("What should you do before raising the tempo?", ["Play the loop cleanly", "Play louder", "Stop practising"], "Clean first, then faster.")],
+        ["Raise the tempo by only a few beats per minute at a time."]),
+      "g8.record": L("Perform it", "Play your song from start to finish without stopping.", 80,
+        ["Performing means playing a whole piece through, even when you slip. Keep the beat and carry on. Mistakes are small if you keep going.", "Pick a song from the Songs tab and play it through twice. Then perform it for a mark."],
+        [{ say: "Play the whole piece. Do not stop.", show: { chord: "G" } }],
+        [C("Run-through", "G:2 G:2 D:2 D:2 Em:2 Em:2 C:2 C:2")],
+        [Q("What should you do after a mistake in a performance?", ["Keep going", "Restart", "Stop"], "Keep the beat and move on.")],
+        ["Open the Songs tab and aim for gold."]),
+      "g8.release": L("Finish an original song", "Complete and share a song of your own.", 80,
+        ["Finishing a song means picking a riff or chords, a form and a tempo, then playing it through. It does not need to be perfect. A finished song teaches more than an unfinished masterpiece.", "Use what you know: a four-chord loop, a riff, verse and chorus. Play it for a friend."],
+        [{ say: "Put it all together: chords, form, tempo.", show: { chord: "G" } }],
+        [C("Song skeleton", "G:4 D:4 Em:4 C:4 G:4 D:4 Em:4 C:4")],
+        [Q("What matters most when finishing a song?", ["Playing it through to the end", "Making it perfect", "Making it long"], "Finished teaches more than endless drafts.")],
+        ["Share it and ask for one thing they liked."])
+    };
+    Object.keys(X).forEach(function (k) { AUTH_RAW[k] = X[k]; });
+  })();
+
+/* ==== 220-library.js ==== */
+  /* ---------- Saved lessons: kept on the device so practice works with no internet ---------- */
+  var LIB = { items: {}, db: null, ok: false };
+  function libInit(done) {
+    try {
+      var raw = JSON.parse(localStorage.getItem("yobeat-lib") || "{}");
+      if (raw && typeof raw === "object") LIB.items = raw;
+    } catch (e) {}
+    if (!window.indexedDB) { done && done(); return; }
+    var req;
+    try { req = indexedDB.open("yobeat", 1); } catch (e) { done && done(); return; }
+    req.onupgradeneeded = function () { req.result.createObjectStore("lessons", { keyPath: "id" }); };
+    req.onerror = function () { done && done(); };
+    req.onsuccess = function () {
+      LIB.db = req.result; LIB.ok = true;
+      try {
+        var all = LIB.db.transaction("lessons").objectStore("lessons").getAll();
+        all.onsuccess = function () {
+          all.result.forEach(function (it) { LIB.items[it.id] = it; });
+          done && done();
+        };
+        all.onerror = function () { done && done(); };
+      } catch (e) { done && done(); }
+    };
+  }
+  function libFallbackSave() { try { localStorage.setItem("yobeat-lib", JSON.stringify(LIB.items)); } catch (e) {} }
+  function libPut(skillId, lesson) {
+    var it = { id: skillId, inst: lesson.inst, title: lesson.title, savedAt: Date.now(), lesson: lesson };
+    LIB.items[skillId] = it;
+    if (LIB.db) { try { LIB.db.transaction("lessons", "readwrite").objectStore("lessons").put(it); } catch (e) { libFallbackSave(); } }
+    else libFallbackSave();
+  }
+  function libDel(skillId) {
+    delete LIB.items[skillId];
+    if (LIB.db) { try { LIB.db.transaction("lessons", "readwrite").objectStore("lessons").delete(skillId); } catch (e) { libFallbackSave(); } }
+    else libFallbackSave();
+  }
+  function libGet(skillId) { return LIB.items[skillId] ? LIB.items[skillId].lesson : null; }
+  function libAll() { return Object.keys(LIB.items).map(function (k) { return LIB.items[k]; }).sort(function (a, b) { return b.savedAt - a.savedAt; }); }
+
+
+/* ==== 230-tutor.js ==== */
+  /* ---------- Student profile and the AI tutor client ----------
+     The tutor lives behind /api/tutor (a Netlify Function that holds the Groq and Gemini keys). */
+  var STU = { name: "", inst: "piano", onboarded: false, lv: { piano: 1, guitar: 1 }, mins: 0, streak: 0, last: "", sessions: 0, mistakes: {}, goal: "" };
+  try { var stuRaw = JSON.parse(localStorage.getItem("yobeat-student") || "null"); if (stuRaw && typeof stuRaw === "object") Object.keys(stuRaw).forEach(function (k) { STU[k] = stuRaw[k]; }); } catch (e) {}
+  function stuSave() { try { localStorage.setItem("yobeat-student", JSON.stringify(STU)); } catch (e) {} }
+  function dayKey(d) { d = d || new Date(); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
+  function stuTouchStreak() {
+    var today = dayKey();
+    if (STU.last === today) return;
+    var y = new Date(); y.setDate(y.getDate() - 1);
+    STU.streak = STU.last === dayKey(y) ? STU.streak + 1 : 1;
+    STU.last = today;
+  }
+  function stuStreakNow() {
+    var y = new Date(); y.setDate(y.getDate() - 1);
+    return STU.last === dayKey() || STU.last === dayKey(y) ? STU.streak : 0;
+  }
+  function stuSummary() {
+    var inst = STU.inst, all = curAllSkills(inst), done = all.filter(function (s) { return lrnSkillStars(s.id) > 0; });
+    var weak = Object.keys(STU.mistakes || {}).sort(function (a, b) { return STU.mistakes[b] - STU.mistakes[a]; }).slice(0, 3);
+    return { name: STU.name || "", instrument: inst, level: STU.lv[inst], skillsDone: done.length, skillsTotal: all.length, streakDays: stuStreakNow(), minutes: Math.round(STU.mins), trouble: weak, goal: STU.goal || "" };
+  }
+
+  var TUT = { url: "/api/tutor", history: [], busy: false };
+  function tutCall(body) {
+    return new Promise(function (resolve) {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) { resolve({ ok: false, offline: true, error: "You are offline." }); return; }
+      var ctl = typeof AbortController !== "undefined" ? new AbortController() : null, to = setTimeout(function () { ctl && ctl.abort(); }, 28000);
+      fetch(TUT.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctl ? ctl.signal : undefined })
+        .then(function (r) { return r.json().catch(function () { return { ok: false, error: "The tutor sent an unreadable answer." }; }); })
+        .then(function (j) { clearTimeout(to); resolve(j && j.ok ? j : { ok: false, error: (j && j.error) || "The tutor is not available right now." }); })
+        .catch(function () { clearTimeout(to); resolve({ ok: false, offline: typeof navigator !== "undefined" && navigator.onLine === false, error: "Could not reach the tutor. Check your connection." }); });
+    });
+  }
+
+  /* Ask the tutor for a lesson on one skill. The answer is checked by the theory engine; one repair attempt if it is wrong. */
+  function tutGenerate(skill, opts) {
+    opts = opts || {};
+    var body = { task: "lesson", inst: skill.inst, skill: { id: skill.id, title: skill.title, goal: skill.goal, level: skill.lv, unit: skill.unit },
+      student: stuSummary(), allowedChords: Object.keys(G_LIB), variation: opts.variation || 0, fix: opts.fix || null };
+    return tutCall(body).then(function (res) {
+      if (!res.ok) return res;
+      var v = tValidateLesson(res.data && res.data.lesson, skill.inst, skill);
+      if (v.lesson && v.lesson.exercises.length) { v.lesson.source = "tutor"; return { ok: true, lesson: v.lesson, provider: res.provider }; }
+      if (!opts.fix) return tutGenerate(skill, { variation: opts.variation, fix: v.errors.slice(0, 4) });
+      return { ok: false, error: "The tutor's lesson did not pass the music check. Try again." };
+    });
+  }
+
+  var TUT_ACTIONS = { play: 1, show: 1, lesson: 1, metronome: 1 };
+  function tutCleanActions(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).slice(0, 4).forEach(function (a) {
+      if (!a || !TUT_ACTIONS[a.type]) return;
+      if (a.type === "play" || a.type === "show") {
+        var sh = tShowOk(a);
+        if (sh) out.push({ type: a.type, notes: sh.notes, chord: sh.chord, frets: sh.frets });
+      } else if (a.type === "lesson" && CUR_BY_ID[a.skill]) out.push({ type: "lesson", skill: a.skill });
+      else if (a.type === "metronome") out.push({ type: "metronome", bpm: Math.max(30, Math.min(240, Math.round(Number(a.bpm) || 80))) });
+    });
+    return out;
+  }
+  function tutChat(text, ctx) {
+    TUT.history.push({ role: "user", content: String(text).slice(0, 600) });
+    TUT.history = TUT.history.slice(-10);
+    var inst = STU.inst, lv = STU.lv[inst], sk = curSkillsOf(inst, lv).concat(lv < 8 ? curSkillsOf(inst, lv + 1) : []).map(function (s) { return { id: s.id, title: s.title }; });
+    return tutCall({ task: "chat", messages: TUT.history, context: ctx || {}, student: stuSummary(), allowedChords: Object.keys(G_LIB), skills: sk }).then(function (res) {
+      if (!res.ok) { TUT.history.pop(); return res; }
+      var d = res.data || {}, say = tStr(d.say, 1400) || "I am not sure how to answer that. Can you ask it another way?";
+      TUT.history.push({ role: "assistant", content: say });
+      return { ok: true, say: say, actions: tutCleanActions(d.actions) };
+    });
+  }
+  /* What the tutor says with no internet: rule-based, from the saved progress. */
+  function tutOffline() {
+    var inst = STU.inst, all = curAllSkills(inst), todo = all.filter(function (s) { return lrnSkillStars(s.id) < 3 && lrnLessonFor(s.id); }).slice(0, 3);
+    if (!todo.length) return "I am offline, so I cannot write new lessons. Practise your saved ones again for better timing, or open the Tools tab for the tuner and metronome.";
+    return "I am offline, so I can only plan from what is saved. Today, practise: " + todo.map(function (s) { return s.title; }).join(", ") + ". Aim for a clean run at a slow tempo before you speed up.";
+  }
+
+/* ==== 240-learn.js ==== */
+  /* ---------- Learn tab: the path, lesson sheets, the tutor chat ---------- */
+  var lrnTemp = {}, lrnSel = { lv: 0, skill: null, ex: 0 }, lrnBusy = false;
+  function mk(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; }
+  function $id(id) { return document.getElementById(id); }
+
+  function lrnLessonFor(id) { return lrnTemp[id] || libGet(id) || curAuthored(id) || null; }
+  function lrnSkillStars(id) {
+    var L = lrnLessonFor(id);
+    if (!L) return 0;
+    var m = 3;
+    L.exercises.forEach(function (x, i) { m = Math.min(m, lsStars[id + "#" + i] || 0); });
+    return m;
+  }
+  function lrnNextSkill() {
+    var inst = STU.inst, all = curAllSkills(inst).filter(function (s) { return s.lv >= STU.lv[inst]; }), i;
+    for (i = 0; i < all.length; i++) if (lrnSkillStars(all[i].id) < 1) return all[i];
+    return null;
+  }
+  function lrnVoice(inst) {
+    if (inst === "guitar" && state.inst.keys === "piano") state.inst.keys = "guitar";
+    if (inst === "piano" && state.inst.keys === "guitar") state.inst.keys = "piano";
+  }
+  function lrnToast(msg) {
+    var t = $id("app-toast");
+    t.textContent = msg; t.classList.add("show");
+    clearTimeout(lrnToast.t);
+    lrnToast.t = setTimeout(function () { t.classList.remove("show"); }, 3200);
+  }
+
+  /* ---- Tutor actions: play it, show it on the instrument, open a lesson, set the metronome ---- */
+  function tutPlay(a) {
+    initAudio();
+    var t = ctx.currentTime + 0.1;
+    lrnVoice(a.chord || a.frets ? "guitar" : "piano");
+    if (a.chord) G_LIB[a.chord].forEach(function (f, i) { if (f >= 0) playMidi(G_LOW[i] + f, t + i * 0.05, 1.8, 0.8); });
+    else if (a.notes) a.notes.forEach(function (n, i) { playMidi(tMidi(n), t + i * 0.5, 0.7, 0.8); });
+    else if (a.frets) a.frets.forEach(function (f, i) { var q = f.split("."); playMidi(G_LOW[6 - Number(q[0])] + Number(q[1]), t + i * 0.5, 0.9, 0.8); });
+  }
+  function lrnFitPiano(mids) {
+    var wi = function (m) { var o = Math.floor((m - P_LO) / 12), r = (m - P_LO) % 12; return 7 * o + Math.max(0, WSEM.indexOf(r)); };
+    var lo = wi(Math.min.apply(null, mids)), hi = wi(Math.max.apply(null, mids));
+    setStart(lo - Math.max(0, Math.floor((PL.vis - (hi - lo + 1)) / 2)));
+  }
+  function tutShow(a) {
+    var inst = a.notes ? "piano" : "guitar";
+    if (!PL.open) openStage(inst); else if (PL.mode !== inst) setMode(inst);
+    var els = [];
+    if (a.notes) { var mids = a.notes.map(tMidi); lrnFitPiano(mids); mids.forEach(function (m) { if (plKeys[m]) els.push(plKeys[m]); }); }
+    if (a.chord) {
+      PL.fret = 0; buildGuitar();
+      G_LIB[a.chord].forEach(function (f, i) { if (f >= 0) { var c = plEl.board.querySelector('.gc[data-str="' + i + '"][data-fret="' + f + '"]'); if (c) els.push(c); } });
+      var btn = plEl.chords.querySelector('[data-chord="' + a.chord + '"]'); if (btn) els.push(btn);
+    }
+    if (a.frets) {
+      var fr = a.frets.map(function (f) { return Number(f.split(".")[1]); });
+      PL.fret = Math.max(...fr) < G_VIS ? 0 : plClamp(Math.min.apply(null, fr), 0, G_MAX - G_VIS); buildGuitar();
+      a.frets.forEach(function (f) { var q = f.split("."), c = plEl.board.querySelector('.gc[data-str="' + (6 - Number(q[0])) + '"][data-fret="' + q[1] + '"]'); if (c) els.push(c); });
+    }
+    els.forEach(function (e) { e.classList.add("tgt"); });
+    setTimeout(function () { els.forEach(function (e) { e.classList.remove("tgt"); }); }, 6000);
+  }
+  function tutRun(a) {
+    if (a.type === "play") tutPlay(a);
+    else if (a.type === "show") tutShow(a);
+    else if (a.type === "lesson") { showView("learn"); lrnOpenSkill(a.skill); lrnCloseSheet("tutor-sheet"); }
+    else if (a.type === "metronome") { toolMetSet(a.bpm); showView("tools"); lrnCloseSheet("tutor-sheet"); }
+  }
+  function tutActionLabel(a) {
+    if (a.type === "play") return "▶ Hear " + (a.chord || (a.notes ? a.notes.join(" ") : a.frets.join(" ")));
+    if (a.type === "show") return "Show " + (a.chord || (a.notes ? a.notes.join(" ") : a.frets.join(" "))) + " on the " + (a.notes ? "piano" : "guitar");
+    if (a.type === "lesson") return "Open lesson: " + CUR_BY_ID[a.skill].title;
+    return "Set metronome to " + a.bpm;
+  }
+
+  /* ---- Hero, path, level list ---- */
+  function lrnInst() { return STU.inst; }
+  function lrnRenderHero() {
+    var inst = lrnInst(), all = curAllSkills(inst), done = all.filter(function (s) { return lrnSkillStars(s.id) > 0; }).length;
+    $id("lrn-hi").textContent = STU.name ? "Hi " + STU.name : "Welcome";
+    $id("lrn-sub").textContent = (inst === "piano" ? "Piano" : "Guitar") + " · Level " + STU.lv[inst] + " · " + done + " of " + all.length + " skills";
+    $id("lrn-streak-n").textContent = String(stuStreakNow());
+    Array.prototype.forEach.call($id("lrn-inst").children, function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-i") === inst ? "true" : "false"); });
+    var nx = lrnNextSkill(), cont = $id("lrn-continue");
+    if (nx) {
+      cont.hidden = false; cont.setAttribute("data-skill", nx.id);
+      $id("lrn-cont-k").textContent = done ? "Continue" : "Start here";
+      $id("lrn-cont-t").textContent = nx.title;
+      $id("lrn-cont-g").textContent = "Level " + nx.lv + " · " + nx.unit;
+    } else cont.hidden = true;
+  }
+  function lrnLevelFrac(inst, lv) {
+    var sk = curSkillsOf(inst, lv), d = sk.filter(function (s) { return lrnSkillStars(s.id) > 0; }).length;
+    return d / sk.length;
+  }
+  function lrnRenderPath() {
+    var inst = lrnInst(), box = $id("lrn-path"), nx = lrnNextSkill();
+    box.innerHTML = "";
+    function node(lv, title, f, cur) {
+      var b = mk("button", "pnode");
+      b.setAttribute("data-lv", String(lv));
+      b.setAttribute("aria-pressed", lv === lrnSel.lv ? "true" : "false");
+      b.setAttribute("aria-label", "Level " + lv + ", " + title + ", " + Math.round(f * 100) + " percent done");
+      if (cur) b.classList.add("current");
+      if (f >= 1) b.classList.add("done");
+      if (lv > 8) b.classList.add("pro");
+      var ring = mk("span", "pring"); ring.style.setProperty("--p", String(Math.round(f * 100)));
+      ring.appendChild(mk("b", "", String(lv)));
+      b.appendChild(ring); b.appendChild(mk("span", "pname", title));
+      b.addEventListener("click", function () { lrnSel.lv = lv; lrnRenderPath(); lrnRenderLevel(); });
+      box.appendChild(b);
+    }
+    for (var lv = 1; lv <= 10; lv++) {
+      if (lv <= 8) node(lv, CUR[inst][lv - 1].title, lrnLevelFrac(inst, lv), !!(nx && nx.lv === lv));
+      else node(lv, sgLvTitle(inst, lv), acadProFrac(inst, lv), !nx && acadProFrac(inst, lv - 1) >= 1 && acadProFrac(inst, lv) < 1);
+      if (lv === 4 || lv === 8 || lv === 10) {
+        var t = ACAD_TIERS[lv === 4 ? 0 : lv === 8 ? 1 : 2], got = acadHasDiploma(inst, t.k), d = mk("span", "pdip" + (got ? " got" : ""));
+        d.setAttribute("title", t.n); d.appendChild(mk("i", "", "\u2605")); d.appendChild(mk("em", "", t.short));
+        box.appendChild(d);
+      }
+    }
+    var cur = box.querySelector('[aria-pressed="true"]');
+    if (cur && cur.scrollIntoView) { try { box.scrollLeft = Math.max(0, cur.offsetLeft - box.clientWidth / 2 + cur.offsetWidth / 2); } catch (e) {} }
+  }
+  function lrnRenderLevel() {
+    var inst = lrnInst(), L = CUR[inst][lrnSel.lv - 1], box = $id("lrn-level");
+    box.innerHTML = "";
+    if (lrnSel.lv > 8) { acadRenderPro(box, inst, lrnSel.lv); return; }
+    var head = mk("div", "lvhead");
+    head.appendChild(mk("h3", "", "Level " + L.lv + ": " + L.title));
+    head.appendChild(mk("p", "", Math.round(lrnLevelFrac(inst, L.lv) * 100) + "% complete"));
+    box.appendChild(head);
+    L.units.forEach(function (u) {
+      var card = mk("section", "unit");
+      card.appendChild(mk("h4", "", u.title));
+      u.skills.forEach(function (s) {
+        var st = lrnSkillStars(s.id), has = !!lrnLessonFor(s.id), row = mk("button", "skill");
+        row.setAttribute("data-skill", s.id);
+        var ic = mk("span", "sico" + (st ? " done" : ""), st ? "✓" : "");
+        var tx = mk("span", "stx"); tx.appendChild(mk("strong", "", s.title)); tx.appendChild(mk("small", "", s.goal));
+        var tag = mk("span", "stag", curAuthored(s.id) ? "Built-in" : libGet(s.id) ? "Saved" : has ? "Not saved" : "Tutor");
+        row.appendChild(ic); row.appendChild(tx);
+        var right = mk("span", "sright"); right.appendChild(mk("span", "sstars", st ? "★".repeat(st) : "")); right.appendChild(tag); row.appendChild(right);
+        row.addEventListener("click", function () { lrnOpenSkill(s.id); });
+        card.appendChild(row);
+      });
+      acadUnitFooter(card, inst, L, u);
+      box.appendChild(card);
+    });
+    acadLevelFooter(box, inst, L.lv);
+  }
+  function lrnRefresh() {
+    if (!$id("lrn-path")) return;
+    lrnRenderHero(); acadRenderToday(); lrnRenderPath(); lrnRenderLevel(); lrnRenderMe();
+    if (!$id("lesson-sheet").hidden && lrnSel.skill) lrnRenderSheet();
+  }
+
+  /* ---- Lesson sheet ---- */
+  function lrnOpenSkill(id) {
+    lrnSel.skill = id;
+    $id("lesson-sheet").hidden = false;
+    document.body.classList.add("sheet-open");
+    lrnRenderSheet();
+    $id("sh-body").scrollTop = 0;
+  }
+  function lrnCloseSheet(id) {
+    $id(id).hidden = true;
+    if ($id("lesson-sheet").hidden && $id("tutor-sheet").hidden && $id("pg-sheet").hidden && $id("song-sheet").hidden && $id("ear-sheet").hidden) document.body.classList.remove("sheet-open");
+  }
+  function lrnPlayable(L, i) { var p = tPlayable(L, i); return p; }
+  function lrnHear(L, i) {
+    initAudio(); lrnVoice(L.inst);
+    var x = L.exercises[i], t0 = ctx.currentTime + 0.15, spb = 60 / x.bpm;
+    x.ev.forEach(function (e) {
+      var t = t0 + e.b * spb;
+      if (e.kind === "n") playMidi(e.key, t, Math.max(0.25, e.d * spb * 0.95), 0.8);
+      else if (e.kind === "f") { var q = e.key.split("-"); playMidi(G_LOW[Number(q[0])] + Number(q[1]), t, Math.max(0.3, e.d * spb * 0.95), 0.8); }
+      else G_LIB[e.key].forEach(function (f, k) { if (f >= 0) playMidi(G_LOW[k] + f, t + k * 0.028, 1.2, 0.75); });
+    });
+  }
+  function lrnPractice(L, i) {
+    lrnSel.ex = i;
+    lsOpen(lrnPlayable(L, i));
+  }
+  function lrnRenderSheet() {
+    var id = lrnSel.skill, sk = CUR_BY_ID[id], L = lrnLessonFor(id), body = $id("sh-body");
+    $id("sh-meta").textContent = (sk.inst === "piano" ? "Piano" : "Guitar") + " · Level " + sk.lv + " · " + sk.unit;
+    $id("sh-title").textContent = L ? L.title : sk.title;
+    var save = $id("sh-save"), saved = !!libGet(id);
+    save.hidden = !L || L.source === "built-in";
+    save.textContent = saved ? "Saved offline ✓" : "Save for offline";
+    save.setAttribute("aria-pressed", saved ? "true" : "false");
+    body.innerHTML = "";
+    if (!L) {
+      var emp = mk("div", "empty");
+      emp.appendChild(mk("p", "goal", sk.goal));
+      emp.appendChild(mk("p", "", "The tutor writes this lesson for you, checked against the music rules, in a few seconds. Then you can save it to practise offline."));
+      var gb = mk("button", "cta big", lrnBusy ? "Writing your lesson…" : "Ask the tutor to write this lesson");
+      gb.disabled = lrnBusy; gb.id = "sh-gen";
+      gb.addEventListener("click", function () { lrnGenerate(sk, 0); });
+      emp.appendChild(gb);
+      var msg = mk("p", "gen-msg"); msg.id = "gen-msg"; msg.setAttribute("role", "status"); emp.appendChild(msg);
+      body.appendChild(emp);
+      $id("sh-practice").hidden = true;
+      return;
+    }
+    $id("sh-practice").hidden = false;
+    body.appendChild(mk("p", "goal", L.goal));
+    var pr = mk("section", "blk"); pr.appendChild(mk("h4", "", "Play it"));
+    L.exercises.forEach(function (x, i) {
+      var r = mk("div", "exr"), tx = mk("div", "ext");
+      tx.appendChild(mk("strong", "", x.name));
+      tx.appendChild(mk("small", "", (x.type === "tab" ? "Single notes" : x.type === "chords" ? "Chords" : "Notes") + " · " + x.bpm + " BPM · " + x.ev.length + (x.type === "chords" ? " chords" : " notes")));
+      var stars = lsStars[id + "#" + i] || 0;
+      var bt = mk("span", "sbtns"), hb = mk("button", "mini", "Hear"), pb = mk("button", "mini cta", "Play");
+      hb.addEventListener("click", function () { lrnHear(L, i); });
+      pb.addEventListener("click", function () { lrnPractice(L, i); });
+      pb.setAttribute("data-ex", String(i));
+      bt.appendChild(hb); bt.appendChild(pb);
+      r.appendChild(tx); r.appendChild(mk("span", "sstars", starsText(stars))); r.appendChild(bt);
+      pr.appendChild(r);
+    });
+    body.appendChild(pr);
+    var ex = mk("section", "blk"); ex.appendChild(mk("h4", "", "How"));
+    if (L.explain.length) ex.appendChild(mk("p", "", L.explain[0]));
+    if (L.explain.length > 1) {
+      var dt = mk("details", "morex"); dt.appendChild(mk("summary", "", "More detail"));
+      L.explain.slice(1).forEach(function (p) { dt.appendChild(mk("p", "", p)); });
+      ex.appendChild(dt);
+    }
+    body.appendChild(ex);
+    if (L.steps.length) {
+      var st = mk("section", "blk"); st.appendChild(mk("h4", "", "Show me"));
+      L.steps.forEach(function (s, i) {
+        var r = mk("div", "step"); r.appendChild(mk("span", "snum", String(i + 1))); r.appendChild(mk("p", "", s.say));
+        if (s.show) {
+          var bs = mk("span", "sbtns"), b1 = mk("button", "mini", "Show"), b2 = mk("button", "mini", "Hear");
+          var act = { notes: s.show.notes, chord: s.show.chord, frets: s.show.frets };
+          b1.addEventListener("click", function () { tutShow(act); });
+          b2.addEventListener("click", function () { tutPlay(act); });
+          bs.appendChild(b1); bs.appendChild(b2); r.appendChild(bs);
+        }
+        st.appendChild(r);
+      });
+      body.appendChild(st);
+    }
+    if (L.quiz.length) {
+      var qz = mk("details", "blk quickcheck"); qz.appendChild(mk("summary", "", "Quick check (optional)"));
+      L.quiz.forEach(function (q) {
+        var card = mk("div", "quiz"); card.appendChild(mk("p", "q", q.q));
+        var fb = mk("p", "qfb"); fb.setAttribute("role", "status");
+        q.options.forEach(function (o, k) {
+          var ob = mk("button", "qopt", o);
+          ob.addEventListener("click", function () {
+            Array.prototype.forEach.call(card.querySelectorAll(".qopt"), function (x) { x.disabled = true; });
+            ob.classList.add(k === q.answer ? "right" : "wrong");
+            if (k !== q.answer) card.querySelectorAll(".qopt")[q.answer].classList.add("right");
+            fb.textContent = (k === q.answer ? "Correct. " : "Not quite. ") + q.why;
+          });
+          card.appendChild(ob);
+        });
+        card.appendChild(fb); qz.appendChild(card);
+      });
+      body.appendChild(qz);
+    }
+    if (L.tips.length) {
+      var tp = mk("section", "blk tips"); tp.appendChild(mk("h4", "", "Tips"));
+      var ul = mk("ul"); L.tips.forEach(function (t) { ul.appendChild(mk("li", "", t)); }); tp.appendChild(ul); body.appendChild(tp);
+    }
+    var more = mk("section", "blk more");
+    var nb = mk("button", "chip", "New version from the tutor");
+    nb.addEventListener("click", function () { lrnGenerate(sk, Date.now() % 1000 + 1); });
+    var mm = mk("p", "gen-msg"); mm.id = "gen-msg"; mm.setAttribute("role", "status");
+    if (L.source === "built-in") more.appendChild(mk("p", "hint", "This lesson is built in, so it always works offline."));
+    else more.appendChild(mk("p", "hint", L.source === "tutor" ? "Written by your tutor and checked against the music rules." : ""));
+    more.appendChild(nb); more.appendChild(mm); body.appendChild(more);
+  }
+  function lrnGenerate(sk, variation) {
+    if (lrnBusy) return;
+    lrnBusy = true; lrnRenderSheetBusy(true);
+    tutGenerate(sk, { variation: variation }).then(function (res) {
+      lrnBusy = false;
+      if (res.ok) {
+        lrnTemp[sk.id] = res.lesson;
+        if (libGet(sk.id)) libPut(sk.id, res.lesson);
+        lrnRefresh();
+      } else {
+        lrnRenderSheetBusy(false);
+        var m = $id("gen-msg"); if (m) m.textContent = res.offline ? "You are offline. Built-in lessons and saved lessons still work." : (res.error || "Something went wrong.");
+      }
+    });
+  }
+  function lrnRenderSheetBusy(on) {
+    var g = $id("sh-gen"); if (g) { g.disabled = on; g.textContent = on ? "Writing your lesson…" : "Ask the tutor to write this lesson"; }
+    var m = $id("gen-msg"); if (m && on) m.textContent = "Asking the tutor…";
+  }
+
+  /* ---- After an exercise: update progress, coach line, next step ---- */
+  function lrnOnFinish(l, stars, info) {
+    var out = { coach: "", next: null };
+    stuTouchStreak(); STU.sessions++; STU.mins += Math.max(0.5, info.secs / 60);
+    if (l.skill && info.wrong >= 3) STU.mistakes[l.skill] = (STU.mistakes[l.skill] || 0) + info.wrong;
+    stuSave();
+    if (typeof acadOnExercise === "function") acadOnExercise(l, stars);
+    if (l.cp && typeof acadCpAfter === "function") { var cpr = acadCpAfter(l, stars); if (cpr) { lrnRefresh(); return cpr; } }
+    var parts = [];
+    if (info.mode === "time") {
+      if (info.early > info.late + 1) parts.push("You tended to play early. Count the beat out loud and wait for it.");
+      else if (info.late > info.early + 1) parts.push("You tended to play a little late. Look ahead to the next note while you play.");
+      else if (info.cnt.perfect + info.cnt.good > 0) parts.push("Your timing was steady.");
+      if (info.cnt.miss > 0) parts.push(info.cnt.miss + " missed. Slow the tempo and try again.");
+    } else if (info.wrong === 0) parts.push("No wrong notes. Try Keep time to test your rhythm.");
+    else parts.push("Look at the glow before you play, then press once.");
+    var sk = l.skill ? CUR_BY_ID[l.skill] : null, L = sk ? lrnLessonFor(sk.id) : null;
+    if (sk && L && stars > 0) {
+      var i = Number(String(l.id).split("#")[1] || 0);
+      if (i + 1 < L.exercises.length) { out.next = function () { lrnPractice(L, i + 1); }; out.nextLabel = "Next exercise"; }
+      else {
+        var skillDone = lrnSkillStars(sk.id) > 0;
+        if (skillDone) parts.push("Skill complete: " + sk.title + ".");
+        var nx = curNext(sk.id);
+        if (nx) { out.next = function () { showView("learn"); lrnOpenSkill(nx.id); }; out.nextLabel = "Next skill"; }
+      }
+    }
+    out.coach = parts.join(" ");
+    lrnRefresh();
+    return out;
+  }
+
+  /* ---- Tutor chat sheet ---- */
+  var ttBusy = false;
+  function ttAdd(role, text, actions) {
+    var log = $id("tt-log"), m = mk("div", "msg " + role);
+    m.appendChild(mk("p", "", text));
+    if (actions && actions.length) {
+      var ab = mk("div", "macts");
+      actions.forEach(function (a) { var b = mk("button", "chip small", tutActionLabel(a)); b.addEventListener("click", function () { tutRun(a); }); ab.appendChild(b); });
+      m.appendChild(ab);
+    }
+    log.appendChild(m);
+    log.scrollTop = log.scrollHeight;
+    return m;
+  }
+  function ttContext() {
+    var c = { instrument: STU.inst, level: STU.lv[STU.inst] };
+    if (lrnSel.skill && CUR_BY_ID[lrnSel.skill]) { var sk = CUR_BY_ID[lrnSel.skill]; c.skill = { id: sk.id, title: sk.title, goal: sk.goal }; var L = lrnLessonFor(sk.id); if (L) c.lesson = { title: L.title, exercises: L.exercises.map(function (x) { return x.name + ": " + x.seq; }) }; }
+    return c;
+  }
+  function ttSend(text) {
+    text = String(text || "").trim();
+    if (!text || ttBusy) return;
+    ttAdd("me", text);
+    var wait = ttAdd("bot typing", "Thinking…");
+    ttBusy = true; $id("tt-send").disabled = true;
+    tutChat(text, ttContext()).then(function (res) {
+      ttBusy = false; $id("tt-send").disabled = false;
+      wait.remove();
+      if (res.ok) ttAdd("bot", res.say, res.actions);
+      else ttAdd("bot", (res.offline ? tutOffline() : (res.error || "The tutor could not answer.")), null);
+    });
+  }
+  function ttOpen() {
+    $id("tutor-sheet").hidden = false;
+    document.body.classList.add("sheet-open");
+    var log = $id("tt-log");
+    if (!log.children.length) {
+      ttAdd("bot", "Hi" + (STU.name ? " " + STU.name : "") + "! I am your " + (STU.inst === "piano" ? "piano" : "guitar") + " tutor. Ask me anything, and I can play it, show it on the instrument, or open the right lesson.", null);
+      var q = $id("tt-quick"); q.innerHTML = "";
+      (STU.inst === "piano" ? ["What should I practise today?", "Explain this lesson simply", "How do I read notes?", "Why do my hands feel tense?"] : ["What should I practise today?", "Explain this lesson simply", "Why does my chord buzz?", "How do I change chords faster?"]).forEach(function (t) {
+        var b = mk("button", "chip small", t); b.addEventListener("click", function () { ttSend(t); }); q.appendChild(b);
+      });
+    }
+    $id("tt-status").textContent = navigator.onLine === false ? "Offline: I can only plan from your saved lessons." : "Online";
+    setTimeout(function () { try { $id("tt-input").focus(); } catch (e) {} }, 50);
+  }
+
+  /* ---- Onboarding and the Me tab ---- */
+  function lrnRenderMe() {
+    if (!$id("me-prog")) return;
+    var box = $id("me-prog"); box.innerHTML = "";
+    ["piano", "guitar"].forEach(function (inst) {
+      var all = curAllSkills(inst), d = all.filter(function (s) { return lrnSkillStars(s.id) > 0; }).length;
+      var r = mk("div", "prow"); r.appendChild(mk("strong", "", inst === "piano" ? "Piano" : "Guitar"));
+      var bar = mk("div", "pbar"), fill = mk("i"); fill.style.width = Math.round(d / all.length * 100) + "%"; bar.appendChild(fill);
+      r.appendChild(bar); r.appendChild(mk("small", "", d + " of " + all.length + " skills"));
+      box.appendChild(r);
+    });
+    $id("me-name").textContent = STU.name || "Learner";
+    $id("me-sub").textContent = (STU.inst === "piano" ? "Piano" : "Guitar") + " · Level " + (STU.lv[STU.inst] || 1);
+    $id("me-stats").textContent = stuStreakNow() + " day streak · " + Math.round(STU.mins) + " minutes practised · " + STU.sessions + " exercises finished";
+    var lib = $id("me-lib"); lib.innerHTML = "";
+    var items = libAll();
+    $id("me-lib-n").textContent = items.length ? items.length + " saved" : "";
+    if (!items.length) lib.appendChild(mk("p", "hint", "Lessons you save from the Learn tab appear here and work with no internet."));
+    items.forEach(function (it) {
+      var r = mk("div", "librow"), tx = mk("button", "libopen"); tx.appendChild(mk("strong", "", it.title)); tx.appendChild(mk("small", "", (it.inst === "piano" ? "Piano" : "Guitar") + " · " + (CUR_BY_ID[it.id] ? CUR_BY_ID[it.id].title : "")));
+      tx.addEventListener("click", function () { showView("learn"); lrnOpenSkill(it.id); });
+      var del = mk("button", "mini", "Remove");
+      del.addEventListener("click", function () { libDel(it.id); lrnRefresh(); });
+      r.appendChild(tx); r.appendChild(del); lib.appendChild(r);
+    });
+    acadRenderAwards();
+    $id("me-net").textContent = navigator.onLine === false ? "Offline" : "Online";
+  }
+  function lrnBuildOnboarding() {
+    var on = $id("lrn-onb"), hero = $id("lrn-hero");
+    on.hidden = !!STU.onboarded; hero.hidden = !STU.onboarded;
+    if (STU.onboarded) return;
+    var pick = { inst: STU.inst, lv: 1 };
+    function chips(boxId, opts, key) {
+      var box = $id(boxId); box.innerHTML = "";
+      opts.forEach(function (o) {
+        var b = mk("button", "chip", o[1]); b.setAttribute("aria-pressed", pick[key] === o[0] ? "true" : "false");
+        b.addEventListener("click", function () { pick[key] = o[0]; chips(boxId, opts, key); });
+        box.appendChild(b);
+      });
+    }
+    chips("onb-inst", [["piano", "Piano"], ["guitar", "Guitar"]], "inst");
+    chips("onb-exp", [[1, "Complete beginner"], [3, "I know a little"], [5, "I play songs already"]], "lv");
+    $id("onb-go").onclick = function () {
+      STU.name = $id("onb-name").value.trim().slice(0, 20);
+      STU.inst = pick.inst; STU.lv.piano = pick.lv; STU.lv.guitar = pick.lv; STU.onboarded = true;
+      lrnSel.lv = pick.lv; stuSave(); lrnBuildOnboarding(); lrnRefresh();
+    };
+  }
+  function buildLearn() {
+    libInit(function () { lrnRefresh(); });
+    lrnSel.lv = STU.lv[STU.inst] || 1;
+    Array.prototype.forEach.call($id("lrn-inst").children, function (b) {
+      b.addEventListener("click", function () { STU.inst = b.getAttribute("data-i"); lrnSel.lv = STU.lv[STU.inst] || 1; stuSave(); lrnRefresh(); });
+    });
+    $id("lrn-continue").addEventListener("click", function () { lrnOpenSkill($id("lrn-continue").getAttribute("data-skill")); });
+    $id("sh-close").addEventListener("click", function () { lrnCloseSheet("lesson-sheet"); });
+    $id("sh-ask").addEventListener("click", ttOpen);
+    $id("sh-practice").addEventListener("click", function () {
+      var L = lrnLessonFor(lrnSel.skill); if (!L) return;
+      var i = 0; while (i < L.exercises.length - 1 && (lsStars[lrnSel.skill + "#" + i] || 0) > 0) i++;
+      lrnPractice(L, i);
+    });
+    $id("sh-save").addEventListener("click", function () {
+      var L = lrnLessonFor(lrnSel.skill); if (!L) return;
+      if (libGet(lrnSel.skill)) libDel(lrnSel.skill); else { libPut(lrnSel.skill, L); lrnToast("Saved. This lesson now works offline."); }
+      lrnRefresh();
+    });
+    $id("tutor-fab").addEventListener("click", ttOpen);
+    acadInit();
+    $id("tt-close").addEventListener("click", function () { lrnCloseSheet("tutor-sheet"); });
+    $id("tt-form").addEventListener("submit", function (e) { e.preventDefault(); var i = $id("tt-input"); var v = i.value; i.value = ""; ttSend(v); });
+    document.addEventListener("keydown", function (e) {
+      if (e.code === "Escape" && !PL.open) { if (!$id("tutor-sheet").hidden) lrnCloseSheet("tutor-sheet"); else if (!$id("ear-sheet").hidden) earClose(); else if (!$id("song-sheet").hidden) sgClose(); else if (!$id("lesson-sheet").hidden) lrnCloseSheet("lesson-sheet"); }
+    });
+    window.addEventListener("online", lrnRenderMe); window.addEventListener("offline", lrnRenderMe);
+    lrnBuildOnboarding(); lrnRefresh();
+  }
+
+/* ==== 250-tools.js ==== */
+  /* ---------- Tools: tuner, metronome, chord and scale finder ---------- */
+  var T_GSTR = [["E", 82.41, 40], ["A", 110, 45], ["D", 146.83, 50], ["G", 196, 55], ["B", 246.94, 59], ["e", 329.63, 64]];
+  var T_FLATS = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
+
+  /* --- Tuner: pitch from the microphone, using the YIN method --- */
+  var TUNE = { on: false, stream: null, an: null, src: null, buf: null, timer: 0, mode: "guitar", lastNote: "" };
+  function yinPitch(buf, sr) {
+    var N = buf.length >> 1, d = new Float32Array(N), tau, i, s, rms = 0, sum = 0;
+    for (i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
+    if (Math.sqrt(rms / buf.length) < 0.008) return 0;
+    for (tau = 1; tau < N; tau++) { s = 0; for (i = 0; i < N; i += 2) { var df = buf[i] - buf[i + tau]; s += df * df; } d[tau] = s; }
+    d[0] = 1;
+    var cm = new Float32Array(N); cm[0] = 1;
+    for (tau = 1; tau < N; tau++) { sum += d[tau]; cm[tau] = sum ? d[tau] * tau / sum : 1; }
+    for (tau = 2; tau < N - 1; tau++) {
+      if (cm[tau] < 0.12) {
+        while (tau + 1 < N - 1 && cm[tau + 1] < cm[tau]) tau++;
+        var x0 = cm[tau - 1], x1 = cm[tau], x2 = cm[tau + 1], den = 2 * (x0 - 2 * x1 + x2), sh = den ? (x0 - x2) / den : 0;
+        return sr / (tau + sh);
+      }
+    }
+    return 0;
+  }
+  function tunerShow(freq) {
+    var note = $id("tn-note"), hz = $id("tn-hz"), needle = $id("tn-needle"), st = $id("tn-state");
+    if (!freq) { note.textContent = "–"; hz.textContent = TUNE.on ? "Listening… play one note" : "Tap Start, then play a note"; needle.style.left = "50%"; st.textContent = ""; note.className = "tn-note"; return; }
+    var mf = 69 + 12 * Math.log2(freq / 440), mr = Math.round(mf), cents = Math.round((mf - mr) * 100);
+    note.textContent = T_NAMES[((mr % 12) + 12) % 12]; hz.textContent = freq.toFixed(1) + " Hz · " + tNoteName(mr);
+    needle.style.left = (50 + Math.max(-50, Math.min(50, cents))) + "%";
+    var ok = Math.abs(cents) <= 5;
+    st.textContent = ok ? "In tune" : cents < 0 ? "Too low, tighten the string" : "Too high, loosen the string";
+    note.className = "tn-note" + (ok ? " ok" : "");
+    if (TUNE.mode === "guitar") {
+      var best = 0, bd = 1e9;
+      T_GSTR.forEach(function (g, i) { var dd = Math.abs(Math.log2(freq / g[1])); if (dd < bd) { bd = dd; best = i; } });
+      Array.prototype.forEach.call($id("tn-strings").children, function (b, i) { b.classList.toggle("near", i === best); });
+      if (!ok) st.textContent = "Closest string: " + T_GSTR[best][0] + ". " + (cents < 0 ? "Too low, tighten it" : "Too high, loosen it");
+    }
+  }
+  function tunerLoop() {
+    if (!TUNE.on || !TUNE.an) return;
+    TUNE.an.getFloatTimeDomainData(TUNE.buf);
+    tunerShow(yinPitch(TUNE.buf, ctx.sampleRate));
+  }
+  function tunerStop() {
+    TUNE.on = false; clearInterval(TUNE.timer);
+    try { if (TUNE.stream) TUNE.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+    TUNE.stream = null; TUNE.an = null;
+    $id("tn-btn").textContent = "Start tuner"; $id("tn-btn").setAttribute("aria-pressed", "false"); tunerShow(0);
+  }
+  function tunerStart() {
+    initAudio();
+    var msg = $id("tn-msg"); msg.textContent = "";
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { msg.textContent = "This browser cannot use the microphone. Open the app in Chrome or Safari over https."; return; }
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }).then(function (stream) {
+      TUNE.stream = stream; TUNE.on = true;
+      TUNE.src = ctx.createMediaStreamSource(stream);
+      TUNE.an = ctx.createAnalyser(); TUNE.an.fftSize = 4096;
+      TUNE.buf = new Float32Array(TUNE.an.fftSize);
+      TUNE.src.connect(TUNE.an);
+      TUNE.timer = setInterval(tunerLoop, 70);
+      $id("tn-btn").textContent = "Stop tuner"; $id("tn-btn").setAttribute("aria-pressed", "true"); tunerShow(0);
+    }).catch(function () { msg.textContent = "The microphone is blocked. Allow it in the browser settings, then try again."; });
+  }
+  function buildTuner() {
+    var seg = $id("tn-mode");
+    Array.prototype.forEach.call(seg.children, function (b) {
+      b.addEventListener("click", function () {
+        TUNE.mode = b.getAttribute("data-m");
+        Array.prototype.forEach.call(seg.children, function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+        $id("tn-strings").hidden = TUNE.mode !== "guitar";
+      });
+    });
+    var box = $id("tn-strings");
+    T_GSTR.forEach(function (g, i) {
+      var b = mk("button", "tnstr"); b.appendChild(mk("b", "", g[0])); b.appendChild(mk("small", "", String(6 - i)));
+      b.setAttribute("aria-label", "Play string " + (6 - i) + ", " + g[0]);
+      b.addEventListener("click", function () { initAudio(); lrnVoice("guitar"); playMidi(g[2], ctx.currentTime + 0.02, 2.2, 0.85); });
+      box.appendChild(b);
+    });
+    $id("tn-btn").addEventListener("click", function () { TUNE.on ? tunerStop() : tunerStart(); });
+    tunerShow(0);
+  }
+
+  /* --- Metronome --- */
+  var MET = { on: false, bpm: 90, beats: 4, i: 0, next: 0, timer: 0, taps: [] };
+  function toolMetSet(b) {
+    MET.bpm = Math.max(30, Math.min(240, Math.round(b)));
+    $id("mt-bpm").textContent = String(MET.bpm); $id("mt-range").value = String(MET.bpm);
+  }
+  function metDots() {
+    var box = $id("mt-dots"); box.innerHTML = "";
+    for (var i = 0; i < MET.beats; i++) box.appendChild(mk("i", i === 0 ? "acc" : ""));
+  }
+  function metTick() {
+    while (MET.next < ctx.currentTime + 0.12) {
+      var idx = MET.i % MET.beats, at = MET.next;
+      lsClick(at, idx === 0);
+      (function (idx, at) { setTimeout(function () { if (!MET.on) return; Array.prototype.forEach.call($id("mt-dots").children, function (d, k) { d.classList.toggle("on", k === idx); }); }, Math.max(0, (at - ctx.currentTime) * 1000)); })(idx, at);
+      MET.i++; MET.next += 60 / MET.bpm;
+    }
+  }
+  function metToggle() {
+    if (MET.on) { MET.on = false; clearInterval(MET.timer); $id("mt-go").textContent = "Start"; $id("mt-go").setAttribute("aria-pressed", "false"); Array.prototype.forEach.call($id("mt-dots").children, function (d) { d.classList.remove("on"); }); return; }
+    initAudio(); MET.on = true; MET.i = 0; MET.next = ctx.currentTime + 0.08;
+    $id("mt-go").textContent = "Stop"; $id("mt-go").setAttribute("aria-pressed", "true");
+    metTick(); MET.timer = setInterval(metTick, 25);
+  }
+  function buildMetronome() {
+    $id("mt-down").addEventListener("click", function () { toolMetSet(MET.bpm - 1); });
+    $id("mt-up").addEventListener("click", function () { toolMetSet(MET.bpm + 1); });
+    $id("mt-range").addEventListener("input", function () { toolMetSet(Number($id("mt-range").value)); });
+    $id("mt-go").addEventListener("click", metToggle);
+    $id("mt-tap").addEventListener("click", function () {
+      var n = performance.now();
+      if (MET.taps.length && n - MET.taps[MET.taps.length - 1] > 2000) MET.taps = [];
+      MET.taps.push(n); if (MET.taps.length > 6) MET.taps.shift();
+      if (MET.taps.length >= 2) toolMetSet(60000 / ((MET.taps[MET.taps.length - 1] - MET.taps[0]) / (MET.taps.length - 1)));
+    });
+    var box = $id("mt-beats");
+    [2, 3, 4, 6].forEach(function (n) {
+      var b = mk("button", "chip", n + " beats"); b.setAttribute("aria-pressed", n === MET.beats ? "true" : "false");
+      b.addEventListener("click", function () { MET.beats = n; MET.i = 0; Array.prototype.forEach.call(box.children, function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); }); metDots(); });
+      box.appendChild(b);
+    });
+    metDots(); toolMetSet(MET.bpm);
+  }
+
+  /* --- Chord and scale finder --- */
+  function findShape(rootPc, q) {
+    var c = [T_NAMES[rootPc] + q, T_FLATS[rootPc] + q], i;
+    for (i = 0; i < c.length; i++) if (G_LIB[c[i]] && tShapeOk(c[i])) return c[i];
+    return null;
+  }
+  function findPcs() {
+    var root = Number($id("fd-root").value), v = $id("fd-type").value, kind = v.split(":")[0], key = v.slice(kind.length + 1);
+    if (kind === "c") return { root: root, pcs: T_CHORDQ[key].map(function (i) { return (root + i) % 12; }), kind: "c", q: key };
+    return { root: root, pcs: T_SCALES[key].map(function (i) { return (root + i) % 12; }), kind: "s", q: key };
+  }
+  function renderFinder() {
+    var f = findPcs(), names = tNames(f.pcs);
+    var label = T_NAMES[f.root] + " " + (f.kind === "c" ? T_CHORD_NAMES[f.q] : T_SCALE_NAMES[f.q]);
+    $id("fd-title").textContent = label;
+    $id("fd-notes").textContent = names.join("  ");
+    var kb = $id("fd-keys"); kb.innerHTML = "";
+    var whites = [0, 2, 4, 5, 7, 9, 11], bl = { 1: 0, 3: 1, 6: 3, 8: 4, 10: 5 }, W = 14, i;
+    for (i = 0; i < W; i++) {
+      var pc = whites[i % 7], k = mk("div", "mk w" + (f.pcs.indexOf(pc) >= 0 ? " on" : "") + (pc === f.root ? " root" : ""), f.pcs.indexOf(pc) >= 0 ? T_NAMES[pc] : "");
+      k.style.left = (i * 100 / W) + "%"; k.style.width = (100 / W) + "%"; kb.appendChild(k);
+    }
+    for (i = 0; i < W; i++) {
+      var p2 = [1, 3, null, 6, 8, 10, null][i % 7];
+      if (p2 === null || p2 === undefined) continue;
+      var bk = mk("div", "mk b" + (f.pcs.indexOf(p2) >= 0 ? " on" : "") + (p2 === f.root ? " root" : ""), f.pcs.indexOf(p2) >= 0 ? T_NAMES[p2] : "");
+      bk.style.left = ((i + 1) * 100 / W - 3.2) + "%"; bk.style.width = "6.4%"; kb.appendChild(bk);
+    }
+    var shapeName = f.kind === "c" ? findShape(f.root, f.q) : null, shape = shapeName ? G_LIB[shapeName] : null, neck = $id("fd-neck"), maxF = shape ? 5 : 12, s, fr;
+    neck.innerHTML = ""; neck.style.setProperty("--cols", String(maxF + 1));
+    for (s = 5; s >= 0; s--) {
+      for (fr = 0; fr <= maxF; fr++) {
+        var pcAt = (G_LOW[s] + fr) % 12, show = shape ? shape[s] === fr : f.pcs.indexOf(pcAt) >= 0;
+        var c = mk("span", "nc" + (fr === 0 ? " nut" : "") + (show ? " on" : "") + (show && pcAt === f.root ? " root" : ""), show ? T_NAMES[pcAt] : "");
+        if (shape && fr === 0 && shape[s] < 0) { c.textContent = "×"; c.className += " mute"; }
+        neck.appendChild(c);
+      }
+    }
+    $id("fd-neckcap").textContent = shape ? "Guitar shape for " + shapeName + ". An x means do not play that string." : "Where these notes are on the first 12 frets. Gold is the root.";
+    var hear = $id("fd-hear");
+    hear.onclick = function () {
+      initAudio(); var t = ctx.currentTime + 0.05;
+      if (shape) { lrnVoice("guitar"); shape.forEach(function (fv, i2) { if (fv >= 0) playMidi(G_LOW[i2] + fv, t + i2 * 0.05, 1.8, 0.8); }); }
+      else { lrnVoice("piano"); var base = 48 + f.root; f.pcs.forEach(function (p, i3) { var m = base + ((p - f.root + 12) % 12); playMidi(m, t + i3 * (f.kind === "c" ? 0.02 : 0.28), f.kind === "c" ? 1.8 : 0.6, 0.8); }); if (f.kind === "s") playMidi(base + 12, t + f.pcs.length * 0.28, 0.9, 0.8); }
+    };
+  }
+  function buildFinder() {
+    var r = $id("fd-root");
+    T_NAMES.forEach(function (n, i) { var o = mk("option", "", n); o.value = String(i); r.appendChild(o); });
+    var t = $id("fd-type"), g1 = document.createElement("optgroup"), g2 = document.createElement("optgroup");
+    g1.label = "Chords"; g2.label = "Scales";
+    Object.keys(T_CHORDQ).forEach(function (q) { var o = mk("option", "", T_CHORD_NAMES[q]); o.value = "c:" + q; g1.appendChild(o); });
+    Object.keys(T_SCALES).forEach(function (q) { var o = mk("option", "", T_SCALE_NAMES[q]); o.value = "s:" + q; g2.appendChild(o); });
+    t.appendChild(g1); t.appendChild(g2);
+    r.value = "0"; t.value = "c:";
+    r.addEventListener("change", renderFinder); t.addEventListener("change", renderFinder);
+    renderFinder();
+  }
+  function buildTools() { buildTuner(); buildMetronome(); buildFinder(); }
+
+/* ==== 260-pages.js ==== */
+  /* ---------- Pages: Settings, Help, About, Privacy and Terms ---------- */
+  var APP_VERSION = "1.0.0";
+  var PG = {};
+  function pgEl(tag, cls, text) { return mk(tag, cls || "", text); }
+  function pgH(t) { return pgEl("h3", "", t); }
+  function pgP(t) { return pgEl("p", "", t); }
+  function pgList(items) { var u = pgEl("ul"); items.forEach(function (t) { u.appendChild(pgEl("li", "", t)); }); return u; }
+  function pgDetails(q, a) { var d = pgEl("details", "faq"); d.appendChild(pgEl("summary", "", q)); d.appendChild(pgP(a)); return d; }
+
+  PG.settings = { title: "Settings", build: function (b) {
+    b.appendChild(pgH("Your name"));
+    var nm = pgEl("input", "txt"); nm.id = "st-name"; nm.maxLength = 20; nm.value = STU.name || ""; nm.setAttribute("aria-label", "Your name"); nm.placeholder = "Your name (optional)";
+    nm.addEventListener("change", function () { STU.name = nm.value.trim().slice(0, 20); stuSave(); lrnRefresh(); });
+    b.appendChild(nm);
+    b.appendChild(pgH("Instrument"));
+    var seg = pgEl("div", "seg"); seg.setAttribute("role", "group");
+    ["piano", "guitar"].forEach(function (i) {
+      var x = pgEl("button", "", i === "piano" ? "Piano" : "Guitar"); x.setAttribute("aria-pressed", STU.inst === i ? "true" : "false");
+      x.addEventListener("click", function () { STU.inst = i; stuSave(); lrnSel.lv = STU.lv[i] || 1; lrnRefresh(); Array.prototype.forEach.call(seg.children, function (y) { y.setAttribute("aria-pressed", y === x ? "true" : "false"); }); });
+      seg.appendChild(x);
+    });
+    b.appendChild(seg);
+    b.appendChild(pgH("Colour theme"));
+    var th = pgEl("div", "seg"); th.setAttribute("role", "group");
+    THEME_LABELS.forEach(function (l, i) {
+      var x = pgEl("button", "", l); x.setAttribute("aria-pressed", themeGet() === i ? "true" : "false");
+      x.addEventListener("click", function () { themeSet(i); Array.prototype.forEach.call(th.children, function (y) { y.setAttribute("aria-pressed", y === x ? "true" : "false"); }); });
+      th.appendChild(x);
+    });
+    b.appendChild(th);
+    b.appendChild(pgH("Volume"));
+    var vol = pgEl("input"); vol.type = "range"; vol.min = "10"; vol.max = "100"; vol.value = String(Math.round(state.master * 100)); vol.setAttribute("aria-label", "Volume");
+    vol.addEventListener("input", function () { setMaster(Number(vol.value) / 100); });
+    vol.addEventListener("change", function () { initAudio(); lrnVoice(STU.inst); playMidi(60, ctx.currentTime + 0.02, 0.5, 0.8); });
+    b.appendChild(vol);
+    b.appendChild(pgH("Your data"));
+    b.appendChild(pgP("Everything is saved on this device only."));
+    var row = pgEl("div", "chips");
+    var rl = pgEl("button", "chip", "Delete saved lessons");
+    rl.addEventListener("click", function () {
+      if (!rl.getAttribute("data-sure")) { rl.setAttribute("data-sure", "1"); rl.textContent = "Tap again to delete them"; return; }
+      libAll().forEach(function (it) { libDel(it.id); }); rl.removeAttribute("data-sure"); rl.textContent = "Deleted"; lrnRefresh();
+    });
+    var rp = pgEl("button", "chip", "Reset my progress");
+    rp.addEventListener("click", function () {
+      if (!rp.getAttribute("data-sure")) { rp.setAttribute("data-sure", "1"); rp.textContent = "Tap again to reset"; return; }
+      lsStars = {}; lsSaveStars(); STU.lv = { piano: 1, guitar: 1 }; STU.mins = 0; STU.streak = 0; STU.last = ""; STU.sessions = 0; STU.mistakes = {}; stuSave();
+      lrnSel.lv = 1; rp.removeAttribute("data-sure"); rp.textContent = "Progress reset"; lrnRefresh();
+    });
+    row.appendChild(rl); row.appendChild(rp); b.appendChild(row);
+  } };
+
+  PG.help = { title: "Help and how it works", build: function (b) {
+    b.appendChild(pgH("How YoBeat teaches"));
+    b.appendChild(pgP("Each lesson starts with playing. Tap Play on an exercise and the instrument lights up where to put your fingers. Read the short note under it only when you need it."));
+    b.appendChild(pgDetails("What are Wait for me and Keep time?", "Wait for me pauses until you play the right note, so you can go at your own speed. Keep time plays along at a steady tempo with a count-in and scores your timing from one to three stars."));
+    b.appendChild(pgDetails("How do I move up a level?", "Finish the exercises in a skill and the next skill opens. Each level has six skills. You can open any skill at any time."));
+    b.appendChild(pgDetails("What does the tutor do?", "The tutor writes extra lessons for any skill, answers questions, and can play or show anything on the instrument. It needs an internet connection. Lessons you save from it work offline."));
+    b.appendChild(pgDetails("Does it work offline?", "Yes. After the first visit the built-in lessons, saved lessons, instruments, tuner and metronome work with no internet. Only the tutor chat and new lessons need a connection."));
+    b.appendChild(pgDetails("The instrument is too small on my phone", "Turn your phone sideways. The instrument shows more keys or frets and the controls move to the side."));
+    b.appendChild(pgDetails("I hear no sound", "Check the volume and that silent mode is off. Browsers start sound only after you tap something, so tap a key once. In Settings you can raise the app volume."));
+    b.appendChild(pgDetails("The tuner does not hear my instrument", "Allow the microphone when asked. Play one note at a time in a quiet room and hold it. If you blocked the microphone, allow it again in your browser's site settings."));
+    b.appendChild(pgDetails("How do I install it?", "On iPhone: tap Share, then Add to Home Screen. On Android or desktop Chrome: open the browser menu and choose Install app."));
+    b.appendChild(pgH("Practice tips"));
+    b.appendChild(pgList(["Practise a little every day. Ten minutes beats one long session a week.", "Go slowly first. Speed comes from playing without tension.", "Keep going after a mistake. Keeping the beat matters more than a perfect note."]));
+  } };
+
+  PG.about = { title: "About YoBeat", build: function (b) {
+    var h = pgEl("div", "about-head"); h.innerHTML = document.querySelector(".brand svg").outerHTML.replace('class="logo"', 'class="about-logo"').replace(/id="b_logo"/g, 'id="b_about"').replace(/url\(#b_logo\)/g, "url(#b_about)");
+    var hw = pgEl("div"); hw.appendChild(pgEl("strong", "", "YoBeat")); hw.appendChild(pgEl("small", "", "Version " + APP_VERSION)); h.appendChild(hw);
+    b.appendChild(h);
+    b.appendChild(pgP("YoBeat takes you from your first note to making your own music on guitar and piano. You learn by playing, with a path of short practical lessons and an AI tutor that explains, shows and plays alongside you."));
+    b.appendChild(pgH("What is inside"));
+    b.appendChild(pgList(["Eight levels for piano and eight for guitar, from first sounds to writing a song.", "Real-feel piano and guitar with lights that show where to play.", "A tutor that writes lessons for you and answers questions.", "A tuner, a metronome and a chord and scale finder.", "Offline use, so you can practise anywhere."]));
+    b.appendChild(pgH("Good to know"));
+    b.appendChild(pgP("Sounds are made in your browser, so they are close to the real instrument but not a recording. The AI tutor can make mistakes. If something it says does not feel right, ask your teacher or try another source."));
+  } };
+
+  PG.privacy = { title: "Privacy", build: function (b) {
+    b.appendChild(pgP("Short version: YoBeat has no accounts, no ads and no tracking. Your progress stays on your device."));
+    b.appendChild(pgH("Stored on your device"));
+    b.appendChild(pgList(["Your name (if you give one), instrument, level, stars, practice time and saved lessons.", "Settings such as theme and volume."]));
+    b.appendChild(pgP("You can remove all of this in Settings, or by clearing the site data in your browser."));
+    b.appendChild(pgH("The tutor"));
+    b.appendChild(pgP("When you ask the tutor for a lesson or send it a message, YoBeat sends your message, the skill you are on and a short progress summary (first name, instrument, level, streak, what you found hard) to our server. The server forwards it to an AI provider (Groq or Google Gemini) to write the answer. Do not type private information into the chat."));
+    b.appendChild(pgH("Microphone"));
+    b.appendChild(pgP("The tuner listens through your microphone only while it is on. The sound is analysed on your device and is never recorded or uploaded."));
+    b.appendChild(pgH("Fonts"));
+    b.appendChild(pgP("The app loads its fonts from Google Fonts the first time it opens online, which lets Google see your network address as for any website. After that the fonts are kept for offline use."));
+  } };
+
+  PG.terms = { title: "Terms of use", build: function (b) {
+    b.appendChild(pgP("YoBeat is a learning tool. By using it you agree to these simple terms."));
+    b.appendChild(pgList(["Use it for your own learning and practice.", "The lessons and the AI tutor give general guidance. They may contain mistakes and are not a replacement for a teacher.", "Stop playing and rest if your hands, wrists or ears hurt. See a doctor for pain or injury.", "Do not misuse the tutor or try to overload it. Requests may be limited to keep it free for everyone.", "The app is provided as it is, without promises that it is always available or error free."]));
+    b.appendChild(pgP("These terms may change as the app grows. Continuing to use YoBeat means you accept the latest version."));
+  } };
+
+  function pgOpen(id) {
+    var p = PG[id]; if (!p) return;
+    $id("pg-title").textContent = p.title;
+    var b = $id("pg-body"); b.innerHTML = "";
+    p.build(b);
+    $id("pg-sheet").hidden = false; b.scrollTop = 0;
+    document.body.classList.add("sheet-open");
+  }
+  function pgClose() {
+    $id("pg-sheet").hidden = true;
+    if ($id("lesson-sheet").hidden && $id("tutor-sheet").hidden) document.body.classList.remove("sheet-open");
+  }
+  function buildPages() {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-page]"), function (b) {
+      b.addEventListener("click", function () { pgOpen(b.getAttribute("data-page")); });
+    });
+    $id("pg-close").addEventListener("click", pgClose);
+    document.addEventListener("keydown", function (e) { if (e.code === "Escape" && !$id("pg-sheet").hidden) pgClose(); });
+  }
+
+/* ==== 270-songs.js ==== */
+  /* ---------- Songs: listen, learn the sections, perform with a backing band, get marked, fix the weak bars ----------
+     Only public-domain tunes and original pieces are used. Every section is checked by the same tSeq parser as the lessons. */
+  var SG_SRC = [
+    { id: "p.bun", inst: "piano", lv: 1, bpm: 66, tag: "Nursery rhyme", title: "Hot Cross Buns",
+      blurb: "Three notes, one famous tune. Your first real song: right hand only, thumb on C.",
+      tips: ["Fingers 3, 2, 1 walk down: E, D, C.", "In the second part the notes are quick. Say “one-and, two-and” as you play."],
+      sec: [{ n: "Part A", seq: "E4/3 D4/2 C4/1:2 E4/3 D4/2 C4/1:2", bk: "C C" }, { n: "Part B", seq: "C4:0.5 C4:0.5 C4:0.5 C4:0.5 D4:0.5 D4:0.5 D4:0.5 D4:0.5 E4/3 D4/2 C4/1:2", bk: "C C" }, { n: "Part A again", seq: "E4/3 D4/2 C4/1:2 E4/3 D4/2 C4/1:2", bk: "C C" }] },
+    { id: "p.mary", inst: "piano", lv: 1, bpm: 72, tag: "Nursery rhyme", title: "Mary Had a Little Lamb",
+      blurb: "Four notes: C D E G. Learn the shape of the tune, then play it with the band.",
+      tips: ["Thumb on C, then 2 on D, 3 on E, 5 on G.", "The long notes last two beats. Count them: one, two."],
+      sec: [{ n: "First half", seq: "E4/3 D4/2 C4/1 D4/2 E4/3 E4/3 E4/3:2 D4/2 D4/2 D4/2:2 E4/3 G4/5 G4/5:2", bk: "C C G C" }, { n: "Second half", seq: "E4/3 D4/2 C4/1 D4/2 E4/3 E4/3 E4/3 E4/3 D4/2 D4/2 E4/3 D4/2 C4/1:4", bk: "C C G C" }] },
+    { id: "p.lune", inst: "piano", lv: 1, bpm: 70, tag: "French folk song", title: "Au Clair de la Lune",
+      blurb: "A gentle old French tune. The slow notes let you practise a smooth, even touch.",
+      tips: ["Play each note the same loudness.", "Hold the long notes until the next beat starts."],
+      sec: [{ n: "The tune", seq: "C4 C4 C4 D4 E4:2 D4:2 C4 E4 D4 D4 C4:4", bk: "C C G C" }, { n: "Once more", seq: "C4 C4 C4 D4 E4:2 D4:2 C4 E4 D4 D4 C4:4", bk: "C C G C" }] },
+    { id: "p.twinkle", inst: "piano", lv: 2, bpm: 76, tag: "Traditional", title: "Twinkle, Twinkle, Little Star",
+      blurb: "Your hand moves out to A. Steps and jumps, the same tune everyone knows.",
+      tips: ["Move your whole hand so the thumb sits on C and the little finger reaches A.", "Notice that the first and last lines are the same."],
+      sec: [{ n: "Line 1 and 2", seq: "C4/1 C4/1 G4/5 G4/5 A4/5 A4/5 G4/5:2 F4/4 F4/4 E4/3 E4/3 D4/2 D4/2 C4/1:2", bk: "C F C G" }, { n: "Line 3 and 4", seq: "G4/5 G4/5 F4/4 F4/4 E4/3 E4/3 D4/2:2 G4/5 G4/5 F4/4 F4/4 E4/3 E4/3 D4/2:2", bk: "C C C G" }, { n: "Line 5 and 6", seq: "C4/1 C4/1 G4/5 G4/5 A4/5 A4/5 G4/5:2 F4/4 F4/4 E4/3 E4/3 D4/2 D4/2 C4/1:2", bk: "C F C G" }] },
+    { id: "p.jingle", inst: "piano", lv: 2, bpm: 96, tag: "Traditional carol", title: "Jingle Bells (chorus)",
+      blurb: "A bouncy tune with a quick dotted rhythm. Great for timing.",
+      tips: ["The long-short pair (C then D) is the “all the way” bit: count 3, 3-and, 4.", "Keep the beat steady even when the notes get busy."],
+      sec: [{ n: "Jingle all the way", seq: "E4 E4 E4:2 E4 E4 E4:2 E4 G4 C4:1.5 D4:0.5 E4:4", bk: "C C C C" }, { n: "Oh what fun", seq: "F4 F4 F4:1.5 F4:0.5 F4 E4 E4 E4:0.5 E4:0.5 E4 D4 D4 E4 D4:2 G4:2", bk: "F C G G" }] },
+    { id: "p.ode", inst: "piano", lv: 3, bpm: 84, tag: "Classical, Beethoven", title: "Ode to Joy",
+      blurb: "One of the best-known melodies in the world, and it fits under one hand.",
+      tips: ["Think of the tune as steps: up, up, then back down.", "In the last bar of each part the dotted note leans into the next one."],
+      sec: [{ n: "Part A", seq: "E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 E4:1.5 D4:0.5 D4:2", bk: "C C C G" }, { n: "Part B", seq: "E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 D4:1.5 C4:0.5 C4:2", bk: "C C G C" }] },
+    { id: "p.light", inst: "piano", lv: 3, bpm: 88, tag: "Original", title: "First Light",
+      blurb: "A rolling pattern that climbs through three chords. Written for YoBeat, so the tune is yours to keep.",
+      tips: ["Each bar is a small arpeggio: play the notes of a chord one at a time.", "Let the last note ring for the full four beats."],
+      sec: [{ n: "Climb", seq: "C4 E4 G4 E4 C4 E4 G4:2 D4 F4 A4 F4 D4 F4 A4:2", bk: "C C Dm Dm" }, { n: "Rise and settle", seq: "E4 G4 B4 G4 E4:2 D4 C4 C4:4", bk: "Em C C" }] },
+    { id: "p.moon", inst: "piano", lv: 4, bpm: 80, tag: "Original", title: "Moonlit Walk",
+      blurb: "A minor-key piece with a flowing right hand. Your first piece that sounds like real music.",
+      tips: ["Keep your wrist loose; the arpeggios should flow, not jump.", "The sharp note, G#, is the black key just left of A."],
+      sec: [{ n: "Verse", seq: "A4 C5 E5 C5 A4 C5 E5:2 G4 B4 D5 B4 G4 B4 D5:2", bk: "Am Am G G" }, { n: "Bridge", seq: "F4 A4 C5 A4 F4 A4 C5:2 E4 G#4 B4 G#4 E4:4", bk: "F F E E" }, { n: "Ending", seq: "A4 C5 E5 C5 E5 C5 A4:2 A4:4", bk: "Am Am Am" }] },
+
+    { id: "p.lightly", inst: "piano", lv: 2, bpm: 84, tag: "Traditional", title: "Lightly Row",
+      blurb: "A cheerful old folk tune that moves by steps and small jumps. A good test of your hand position.",
+      tips: ["Thumb on C. The tune stays inside one five-finger position plus G.", "Listen for the two matching halves."],
+      sec: [{ n: "First half", seq: "G4/5 E4/3 E4/3:2 F4/4 D4/2 D4/2:2 C4/1 D4/2 E4/3 F4/4 G4/5 G4/5 G4/5:2", bk: "C G C C" }, { n: "Second half", seq: "G4/5 E4/3 E4/3:2 F4/4 D4/2 D4/2:2 C4/1 E4/3 G4/5 G4/5 E4/3:4", bk: "C G C C" }] },
+    { id: "p.frere", inst: "piano", lv: 2, bpm: 88, tag: "Traditional round", title: "Frere Jacques",
+      blurb: "A tune built from short phrases that each play twice. Notice the pattern and it becomes easy.",
+      tips: ["Every phrase is played twice. Learn it once and repeat.", "The low G at the end is played by your thumb moving down."],
+      sec: [{ n: "Phrases 1 and 2", seq: "C4 D4 E4 C4 C4 D4 E4 C4 E4 F4 G4:2 E4 F4 G4:2", bk: "C C C C" }, { n: "Phrases 3 and 4", seq: "G4:0.5 A4:0.5 G4:0.5 F4:0.5 E4 C4 G4:0.5 A4:0.5 G4:0.5 F4:0.5 E4 C4 C4 G3 C4:2 C4 G3 C4:2", bk: "C C G C" }] },
+    { id: "p.rain", inst: "piano", lv: 3, bpm: 80, tag: "Original", title: "Rain Taps",
+      blurb: "Both hands together: a bass note on every bar with a gentle patter above. Written for YoBeat.",
+      tips: ["The first note of every bar is two notes together.", "Keep the patter light, like raindrops."],
+      sec: [{ n: "Drizzle", seq: "C3+E4 G4 E4 G4 C3+E4 G4 E4 G4 G3+D4 G4 D4 G4 G3+D4 G4 D4 G4", bk: "C C G G" }, { n: "Downpour", seq: "F3+C4 A4 C4 A4 F3+C4 A4 C4 A4 C3+E4 G4 E4 G4 C3+C4:4", bk: "F F C C" }] },
+    { id: "p.walk", inst: "piano", lv: 3, bpm: 84, tag: "Original", title: "Walking Home",
+      blurb: "The left hand walks up a scale while the right hand sings above it.",
+      tips: ["Watch the bottom note: it climbs one step each bar.", "Keep the walking line steady."],
+      sec: [{ n: "Out the door", seq: "C3+E4:2 D3+F4 E3+G4 F3+A4:2 G3+G4:2", bk: "C G" }, { n: "Home again", seq: "A3+C5 G3+B4 F3+A4 E3+G4 D3+F4:2 G3+D4:2 C3+C4:4", bk: "Am Dm C" }] },
+    { id: "p.sunrise", inst: "piano", lv: 4, bpm: 76, tag: "Original", title: "Slow Sunrise",
+      blurb: "The C G Am F loop with a melody on top. The kind of piece that fits a singer.",
+      tips: ["Think of two hands as two voices: low roots, high tune.", "Take the tempo slowly and let the chords ring."],
+      sec: [{ n: "Dawn", seq: "C3+E4:2 C3+G4:2 G3+D4:2 G3+B4:2 A3+C5:2 A3+E4:2 F3+A4:2 F3+C5:2", bk: "C G Am F" }, { n: "Light", seq: "F3+C5:2 F3+A4:2 C3+G4:2 C3+E4:2 G3+D5:2 G3+B4:2 C3+C5:4", bk: "F C G C" }] },
+    { id: "p.market", inst: "piano", lv: 4, bpm: 92, tag: "Original", title: "Night Market",
+      blurb: "A minor-key groove with a bouncing rhythm. Your right hand plays the tune and the left plays the bass.",
+      tips: ["The first note of each bar is long, then two quick notes.", "G sharp is the black key between G and A."],
+      sec: [{ n: "Lights up", seq: "A3+A4:1.5 C5:0.5 E5 C5 A3+A4:1.5 C5:0.5 E5 C5 G3+G4:1.5 B4:0.5 D5 B4 G3+G4:1.5 B4:0.5 D5 B4", bk: "Am Am G G" }, { n: "Crowd", seq: "F3+F4:1.5 A4:0.5 C5 A4 E3+E4:1.5 G#4:0.5 B4 G#4 A3+A4:4 A3+E4:4", bk: "F E Am Am" }] },
+
+    { id: "g.camp", inst: "guitar", lv: 1, bpm: 70, tag: "Original", title: "Campfire Two",
+      blurb: "Two chords, Em and Am, and a steady strum. Perfect for your first song.",
+      tips: ["Switch chords on the beat, even if it feels slow at first.", "Tap the chord, then look ahead at the next one."],
+      sec: [{ n: "Verse", seq: "Em:2 Em:2 Em:2 Em:2 Am:2 Am:2 Am:2 Am:2", bk: "Em Em Am Am" }, { n: "Chorus", seq: "Em:2 Em:2 Am:2 Am:2 Em:2 Em:2 Em:4", bk: "Em Am Em Em" }] },
+    { id: "g.bun", inst: "guitar", lv: 1, bpm: 66, tag: "Nursery rhyme", title: "Hot Cross Buns (single notes)",
+      blurb: "Pick the tune on the top two strings. Three notes, the same tune you know.",
+      tips: ["Number 1 is the thin top string. Open means no finger on the fret.", "Pick down on every note at first."],
+      sec: [{ n: "Part A", seq: "1.0 2.3 2.1:2 1.0 2.3 2.1:2", bk: "C C" }, { n: "Part B", seq: "2.1:0.5 2.1:0.5 2.1:0.5 2.1:0.5 2.3:0.5 2.3:0.5 2.3:0.5 2.3:0.5 1.0 2.3 2.1:2", bk: "C C" }, { n: "Part A again", seq: "1.0 2.3 2.1:2 1.0 2.3 2.1:2", bk: "C C" }] },
+    { id: "g.mary", inst: "guitar", lv: 1, bpm: 72, tag: "Nursery rhyme", title: "Mary Had a Little Lamb (single notes)",
+      blurb: "The same tune as the piano version, played as single notes on two strings.",
+      tips: ["Fret 3 on the second string is D, fret 1 is C, and the top string open is E.", "Keep your fretting fingers close to the fret wire."],
+      sec: [{ n: "First half", seq: "1.0 2.3 2.1 2.3 1.0 1.0 1.0:2 2.3 2.3 2.3:2 1.0 1.3 1.3:2", bk: "C C G C" }, { n: "Second half", seq: "1.0 2.3 2.1 2.3 1.0 1.0 1.0 1.0 2.3 2.3 1.0 2.3 2.1:4", bk: "C C G C" }] },
+    { id: "g.road", inst: "guitar", lv: 2, bpm: 80, tag: "Original", title: "Three Chord Road",
+      blurb: "G, C and D: the three chords behind thousands of songs. Strum them in time.",
+      tips: ["D to G is the trickiest change. Practise it alone, slowly.", "Strum on the beat; every chord here lasts two beats."],
+      sec: [{ n: "Verse", seq: "G:2 G:2 C:2 C:2 G:2 G:2 D:2 D:2", bk: "G C G D" }, { n: "Chorus", seq: "C:4 D:4 G:2 G:2 G:4", bk: "C D G G" }, { n: "Verse again", seq: "G:2 G:2 C:2 C:2 G:2 G:2 D:2 D:2", bk: "G C G D" }] },
+    { id: "g.ode", inst: "guitar", lv: 2, bpm: 84, tag: "Classical, Beethoven", title: "Ode to Joy (single notes)",
+      blurb: "Beethoven's famous tune on the top two strings. Careful, steady picking.",
+      tips: ["Use fingers 1 and 3 on the second string for C and D.", "Slide nothing: lift and place each finger cleanly."],
+      sec: [{ n: "Part A", seq: "1.0 1.0 1.1 1.3 1.3 1.1 1.0 2.3 2.1 2.1 2.3 1.0 1.0:1.5 2.3:0.5 2.3:2", bk: "C C C G" }, { n: "Part B", seq: "1.0 1.0 1.1 1.3 1.3 1.1 1.0 2.3 2.1 2.1 2.3 1.0 2.3:1.5 2.1:0.5 2.1:2", bk: "C C G C" }] },
+    { id: "g.sun", inst: "guitar", lv: 3, bpm: 72, tag: "Traditional folk progression", title: "Rising Sun Blues",
+      blurb: "A haunting minor-key chord pattern from folk tradition: Am, C, D, F. Play it with feeling.",
+      tips: ["F is a big chord. Take it slowly and use the shape on screen.", "Lean on the first beat of every bar."],
+      sec: [{ n: "Verse", seq: "Am:2 Am:2 C:2 C:2 D:2 D:2 F:2 F:2", bk: "Am C D F" }, { n: "Turnaround", seq: "Am:2 Am:2 C:2 C:2 E:2 E:2 E:4", bk: "Am C E E" }] },
+    { id: "g.loop", inst: "guitar", lv: 3, bpm: 84, tag: "Original", title: "Pop Four Loop",
+      blurb: "G, D, Em, C. Four chords that fit hundreds of pop songs. This one is original.",
+      tips: ["Keep the strum even: down on every chord.", "The chorus starts on C, so look ahead."],
+      sec: [{ n: "Verse", seq: "G:2 G:2 D:2 D:2 Em:2 Em:2 C:2 C:2", bk: "G D Em C" }, { n: "Chorus", seq: "C:2 C:2 G:2 G:2 D:4 D:4", bk: "C G D D" }, { n: "Verse again", seq: "G:2 G:2 D:2 D:2 Em:2 Em:2 C:2 C:2", bk: "G D Em C" }] },
+    { id: "g.canon", inst: "guitar", lv: 4, bpm: 76, tag: "Classical progression", title: "Canon Colours",
+      blurb: "The eight-chord pattern from Pachelbel's Canon. Smooth changes make it beautiful.",
+      tips: ["B minor is a barre chord. Use the shape shown and press firmly.", "Think of the pattern in two halves of four chords."],
+      sec: [{ n: "First four", seq: "D:4 A:4 Bm:4 F#m:4", bk: "D A Bm F#m" }, { n: "Last four", seq: "G:4 D:4 G:4 A:4", bk: "G D G A" }, { n: "Round again", seq: "D:4 A:4 Bm:4 F#m:4", bk: "D A Bm F#m" }] },
+    { id: "g.blues", inst: "guitar", lv: 4, bpm: 80, tag: "Twelve-bar blues", title: "Blues in E",
+      blurb: "The twelve-bar blues with E7, A7 and B7. The pattern every band knows.",
+      tips: ["Three chords, twelve bars. Learn the form and you can jam with anyone.", "B7 is the turnaround. It tells everyone the form is about to repeat."],
+      sec: [{ n: "Bars 1 to 4", seq: "E7:2 E7:2 E7:2 E7:2 E7:2 E7:2 E7:2 E7:2", bk: "E7 E7 E7 E7" }, { n: "Bars 5 to 8", seq: "A7:2 A7:2 A7:2 A7:2 E7:2 E7:2 E7:2 E7:2", bk: "A7 A7 E7 E7" }, { n: "Bars 9 to 12", seq: "B7:2 B7:2 A7:2 A7:2 E7:2 E7:2 B7:4", bk: "B7 A7 E7 B7" }] },
+    { id: "g.lightly", inst: "guitar", lv: 2, bpm: 84, tag: "Traditional", title: "Lightly Row (single notes)",
+      blurb: "The folk tune from the piano list, picked on the top strings.",
+      tips: ["G is on the top string at fret 3.", "Pick alternately down and up once it feels easy."],
+      sec: [{ n: "First half", seq: "1.3 1.0 1.0:2 1.1 2.3 2.3:2 2.1 2.3 1.0 1.1 1.3 1.3 1.3:2", bk: "C G C C" }, { n: "Second half", seq: "1.3 1.0 1.0:2 1.1 2.3 2.3:2 2.1 1.0 1.3 1.3 1.0:4", bk: "C G C C" }] },
+    { id: "g.minor", inst: "guitar", lv: 3, bpm: 78, tag: "Original", title: "Minor Morning",
+      blurb: "Am, G, C and Em with a gentle strum. A moody little piece with a bright ending.",
+      tips: ["Look ahead to the next chord while the current one rings.", "Let the Dm in the chorus feel like a deep breath."],
+      sec: [{ n: "Verse", seq: "Am:2 Am:2 G:2 G:2 C:2 C:2 Em:2 Em:2", bk: "Am G C Em" }, { n: "Chorus", seq: "Dm:2 Dm:2 Am:2 Am:2 G:2 G:2 Em:2 Em:2", bk: "Dm Am G Em" }] },
+    { id: "g.frere", inst: "guitar", lv: 3, bpm: 88, tag: "Traditional round", title: "Frere Jacques (single notes)",
+      blurb: "Short phrases, each played twice, picked across three strings.",
+      tips: ["The low note at the end is the open third string.", "Each phrase repeats, so learn one and copy it."],
+      sec: [{ n: "Phrases 1 and 2", seq: "2.1 2.3 1.0 2.1 2.1 2.3 1.0 2.1 1.0 1.1 1.3:2 1.0 1.1 1.3:2", bk: "C C C C" }, { n: "Phrases 3 and 4", seq: "1.3:0.5 1.5:0.5 1.3:0.5 1.1:0.5 1.0 2.1 1.3:0.5 1.5:0.5 1.3:0.5 1.1:0.5 1.0 2.1 2.1 3.0 2.1:2 2.1 3.0 2.1:2", bk: "C C G C" }] },
+    { id: "g.power", inst: "guitar", lv: 4, bpm: 96, tag: "Original", title: "Power Rock",
+      blurb: "Power chords and a chugging rhythm. Short, loud and fun to play.",
+      tips: ["Mute the strings you are not playing with the side of your hand.", "Chug on the short chords, then let the long one ring."],
+      sec: [{ n: "Riff", seq: "E5:1 E5:1 E5:2 A5:1 A5:1 A5:2 D5:1 D5:1 D5:2 E5:4", bk: "E A D E" }, { n: "Turn", seq: "A5:2 A5:2 E5:2 E5:2 D5:2 D5:2 E5:4", bk: "A E D E" }] },
+    { id: "g.barre", inst: "guitar", lv: 4, bpm: 70, tag: "Original", title: "Barre Ballad",
+      blurb: "Gm, Cm, Bb and F. Barre chords in a slow, heartfelt pattern.",
+      tips: ["Press with the side of your index finger, near the fret.", "Take breaks between runs: barre chords are tiring."],
+      sec: [{ n: "Verse", seq: "Gm:2 Gm:2 Cm:2 Cm:2 Bb:2 Bb:2 F:2 F:2", bk: "Gm Cm Bb F" }, { n: "Chorus", seq: "Cm:2 Cm:2 Gm:2 Gm:2 F:2 F:2 Gm:4", bk: "Cm Gm F Gm" }] }
+    ,{ id: "p.canon", inst: "piano", lv: 5, bpm: 66, tag: "Classical, Pachelbel", title: "Canon in D (melody)",
+      blurb: "The famous descending tune over its famous bass. Key of D, so watch the F sharp and C sharp.",
+      tips: ["Two sharps: F sharp and C sharp. Set your hand before you start.", "Each bar holds two bass notes and two tune notes. Keep it slow and even."],
+      sec: [{ n: "The tune", seq: "D3+F#4:2 A3+E4:2 B3+D4:2 F#3+C#4:2 G3+B3:2 D3+A3:2 G3+B3:2 A3+C#4:2", bk: "D Bm G A" }, { n: "Moving on", seq: "D3+F#4 A4 D5 A4 A3+E4 A4 C#5 A4 B3+D4 F#4 B4 F#4 F#3+C#4 E4 A4 E4", bk: "D A Bm F#m" }, { n: "Round again", seq: "D3+F#4:2 A3+E4:2 B3+D4:2 F#3+C#4:2 G3+B3:2 D3+A3:2 G3+B3:2 A3+C#4:2", bk: "D Bm G A" }] },
+    { id: "p.garden", inst: "piano", lv: 5, bpm: 88, tag: "Original", title: "Garden in G",
+      blurb: "A rolling piece in G major with both hands working. One sharp to remember.",
+      tips: ["F sharp is the black key just right of F.", "Keep the pattern even: bass note, then three notes of the chord."],
+      sec: [{ n: "Morning", seq: "G3+G4 B4 D5 B4 G3+G4 B4 D5 B4 C4+E4 G4 C5 G4 C4+E4 G4 C5 G4", bk: "G G C C" }, { n: "Afternoon", seq: "D4+F#4 A4 D5 A4 D4+F#4 A4 D5 A4 G3+B3 D4 G4 D4 G3+B3 D4 G4:2", bk: "D D G G" }, { n: "Evening", seq: "E4+G4 B4 E5 B4 C4+E4 G4 C5 G4 D4+F#4 A4 D5 A4 G3+B3+D4+G4:4", bk: "Em C D G" }] },
+    { id: "p.gospel", inst: "piano", lv: 6, bpm: 72, tag: "Original", title: "Sunday Feeling",
+      blurb: "Rich four-note chords with a gospel push. Press them together and let them ring.",
+      tips: ["The long chord, then the short one, gives the push. Count one-two-three-and.", "Four notes at once: curve your fingers and press them as one."],
+      sec: [{ n: "Gather", seq: "C4+E4+G4+A4:3 C4+E4+G4+A4:1 F4+A4+C5+E5:3 F4+A4+C5+E5:1 C4+E4+G4+A4:3 C4+E4+G4+A4:1 G3+B3+D4+F4:4", bk: "C F C G" }, { n: "Rise", seq: "A3+C4+E4+G4:3 A3+C4+E4+G4:1 D4+F4+A4+C5:3 D4+F4+A4+C5:1 G3+B3+D4+F4:3 G3+B3+D4+F4:1 C4+E4+G4+B4:4", bk: "Am Dm G C" }, { n: "Amen", seq: "F4+A4+C5+E5:3 F4+A4+C5+E5:1 C4+E4+G4+A4:3 C4+E4+G4+A4:1 G3+B3+D4+F4:3 G3+B3+D4+F4:1 C4+E4+G4+A4:4", bk: "F C G C" }] },
+    { id: "p.shuffle", inst: "piano", lv: 6, bpm: 84, tag: "Original", title: "Blue Shuffle",
+      blurb: "A twelve-bar blues with a swinging long-short feel. Lean into the long notes.",
+      tips: ["Long note, short note, long note, short note: like skipping.", "B flat and E flat are the black keys that give it the blues sound."],
+      sec: [{ n: "Bars 1 to 4", seq: "C4:1.5 E4:0.5 G4:1.5 A4:0.5 Bb4:1.5 A4:0.5 G4:1.5 E4:0.5 C4:1.5 E4:0.5 G4:1.5 A4:0.5 Bb4:1.5 A4:0.5 G4:1.5 E4:0.5", bk: "C7 C7 C7 C7" }, { n: "Bars 5 to 8", seq: "F4:1.5 A4:0.5 C5:1.5 D5:0.5 Eb5:1.5 D5:0.5 C5:1.5 A4:0.5 C4:1.5 E4:0.5 G4:1.5 A4:0.5 Bb4:1.5 A4:0.5 G4:1.5 E4:0.5", bk: "F7 F7 C7 C7" }, { n: "Bars 9 to 12", seq: "G4:1.5 B4:0.5 D5:1.5 E5:0.5 F5:1.5 E5:0.5 D5:1.5 B4:0.5 C4:1.5 E4:0.5 G4:1.5 E4:0.5 C4:4", bk: "G7 G7 C7 C7" }] },
+    { id: "p.sprint", inst: "piano", lv: 7, bpm: 104, tag: "Original", title: "Pentatonic Sprint",
+      blurb: "Fast runs on the A minor pentatonic scale, with a bluesy twist. Built for speed and control.",
+      tips: ["Fingers, not wrist: keep your hand quiet and let each finger do the work.", "E flat is the blue note. It slides between D and E."],
+      sec: [{ n: "The run", seq: "A3:0.5 C4:0.5 D4:0.5 E4:0.5 G4:0.5 E4:0.5 D4:0.5 C4:0.5 A3:0.5 C4:0.5 D4:0.5 E4:0.5 G4:0.5 A4:0.5 G4:0.5 E4:0.5 D4:0.5 E4:0.5 G4:0.5 A4:0.5 C5:0.5 A4:0.5 G4:0.5 E4:0.5 A4:4", bk: "Am Am Dm E" }, { n: "Blue note", seq: "A3:0.5 C4:0.5 D4:0.5 Eb4:0.5 E4:0.5 G4:0.5 A4:1 A4:0.5 G4:0.5 E4:0.5 Eb4:0.5 D4:0.5 C4:0.5 A3:1 A3:4", bk: "Am Am Am" }] },
+    { id: "p.jazz", inst: "piano", lv: 7, bpm: 84, tag: "Original", title: "Autumn Rooms",
+      blurb: "A jazz-style ii V I with seventh chords. The chords move smoothly in a small space.",
+      tips: ["Each chord has four notes. Notice how few notes actually move.", "The gap after the short chord is a rest: keep counting."],
+      sec: [{ n: "Walk in", seq: "D3+F4+A4+C5:2 D3+F4+A4+C5:1 r:1 G3+F4+B4+D5:2 G3+F4+B4+D5:1 r:1 C4+E4+G4+B4:3 C4+E4+G4+B4:1 A3+G4+C5+E5:4", bk: "Dm G C Am" }, { n: "Settle", seq: "D3+F4+A4+C5:4 G3+F4+B4+D5:4 C4+E4+G4+B4:4 C4+E4+G4+B4:4", bk: "Dm G C C" }] },
+    { id: "p.suite", inst: "piano", lv: 8, bpm: 92, tag: "Original", title: "Evening Suite",
+      blurb: "A full-length piece in five parts: intro, theme, bridge, return and finale. Your assessment piece.",
+      tips: ["Plan the five parts: they repeat the theme, so learn it once.", "In the finale hold every chord for its full length."],
+      sec: [{ n: "Intro", seq: "C4+E4 G4 C5 G4 A3+E4 A4 C5 A4 F3+F4 A4 C5 A4 G3+D4 G4 B4 G4", bk: "C Am F G" }, { n: "Theme", seq: "C4+E5 D5 C5 D5 G3+B4 C5 D5 B4 A3+C5 E5 D5 C5 F3+A4 C5 A4 F4", bk: "C G Am F" }, { n: "Bridge", seq: "D3+F4+A4+C5:4 G3+F4+B4+D5:4 C4+E4+G4+B4:4 A3+G4+C5+E5:4", bk: "Dm G C Am" }, { n: "Return", seq: "C4+E5 D5 C5 D5 G3+B4 C5 D5 B4 A3+C5 E5 D5 C5 F3+A4 C5 A4 F4", bk: "C G Am F" }, { n: "Finale", seq: "C4+E4+G4+C5:4 F3+A3+C4+F4:4 G3+B3+D4+G4:4 C4+E4+G4+C5:8", bk: "C F G C C" }] },
+    { id: "p.prelude", inst: "piano", lv: 8, bpm: 88, tag: "Original", title: "Rolling Prelude",
+      blurb: "A flowing study of broken chords in the style of the great preludes. Steady eighth notes all the way.",
+      tips: ["Eight notes to a bar, the same shape on each chord.", "Let your hand glide. Do not jump."],
+      sec: [{ n: "First turn", seq: "C4:0.5 E4:0.5 G4:0.5 C5:0.5 E5:0.5 C5:0.5 G4:0.5 E4:0.5 A3:0.5 C4:0.5 E4:0.5 A4:0.5 C5:0.5 A4:0.5 E4:0.5 C4:0.5 F3:0.5 A3:0.5 C4:0.5 F4:0.5 A4:0.5 F4:0.5 C4:0.5 A3:0.5 G3:0.5 B3:0.5 D4:0.5 G4:0.5 B4:0.5 G4:0.5 D4:0.5 B3:0.5", bk: "C Am F G" }, { n: "Second turn", seq: "D4:0.5 F4:0.5 A4:0.5 D5:0.5 A4:0.5 F4:0.5 A4:0.5 F4:0.5 G3:0.5 B3:0.5 D4:0.5 G4:0.5 B4:0.5 G4:0.5 D4:0.5 B3:0.5 C4:0.5 E4:0.5 G4:0.5 C5:0.5 E5:0.5 C5:0.5 G4:0.5 E4:0.5 C4:0.5 E4:0.5 G4:0.5 C5:0.5 G4:0.5 E4:0.5 G4:0.5 E4:0.5", bk: "Dm G C C" }, { n: "Third turn", seq: "A3:0.5 C4:0.5 E4:0.5 A4:0.5 C5:0.5 A4:0.5 E4:0.5 C4:0.5 E4:0.5 G4:0.5 B4:0.5 E5:0.5 B4:0.5 G4:0.5 B4:0.5 G4:0.5 F3:0.5 A3:0.5 C4:0.5 F4:0.5 A4:0.5 F4:0.5 C4:0.5 A3:0.5 G3:0.5 B3:0.5 D4:0.5 G4:0.5 B4:0.5 G4:0.5 D4:0.5 B3:0.5", bk: "Am Em F G" }, { n: "Close", seq: "C4:0.5 E4:0.5 G4:0.5 C5:0.5 E5:0.5 C5:0.5 G4:0.5 E4:0.5 C4+E4+G4+C5:4", bk: "C C" }] },
+
+    { id: "g.canonmel", inst: "guitar", lv: 5, bpm: 66, tag: "Classical, Pachelbel", title: "Canon in D (single notes)",
+      blurb: "The famous descending tune on the top strings. Key of D, so F sharp and C sharp appear.",
+      tips: ["F sharp is the top string at fret 2. C sharp is the second string at fret 2.", "Keep the long notes ringing until the next one."],
+      sec: [{ n: "The tune", seq: "1.2:2 1.0:2 2.3:2 2.2:2 2.0:2 3.2:2 2.0:2 2.2:2", bk: "D Bm G A" }, { n: "Moving on", seq: "1.2 1.0 2.3 2.2 2.0 3.2 2.0 2.2 1.2 1.0:0.5 1.2:0.5 1.0 2.3 2.2 2.0:0.5 2.2:0.5 2.0 2.2", bk: "D Bm G A" }] },
+    { id: "g.openroad", inst: "guitar", lv: 5, bpm: 92, tag: "Original", title: "Open Road in G",
+      blurb: "A chord piece with a bouncy pattern and a surprise Bm. Strum, pause, strum.",
+      tips: ["Strum on beats one, two and four. Let beat three ring.", "Bm is a barre chord. Press firmly and look for the shape on screen."],
+      sec: [{ n: "Set off", seq: "G:1 G:2 G:1 Em:1 Em:2 Em:1 C:1 C:2 C:1 D:1 D:2 D:1", bk: "G Em C D" }, { n: "The turn", seq: "Am:1 Am:2 Am:1 Bm:1 Bm:2 Bm:1 C:1 C:2 C:1 D:1 D:2 D:1", bk: "Am Bm C D" }, { n: "Home", seq: "G:1 G:2 G:1 D:1 D:2 D:1 Em:1 Em:2 Em:1 C:4", bk: "G D Em C" }] },
+    { id: "g.shuffle", inst: "guitar", lv: 6, bpm: 92, tag: "Original", title: "Shuffle Night",
+      blurb: "A twelve-bar blues with a gap in every bar. The rests are the groove.",
+      tips: ["Strum, rest, strum, strum: count one, two, three, four and keep your arm moving.", "Learn where the chord changes: bar 5, bar 7, bar 9."],
+      sec: [{ n: "Bars 1 to 4", seq: "E7:1 r:1 E7:1 E7:1 E7:1 r:1 E7:1 E7:1 E7:1 r:1 E7:1 E7:1 E7:1 r:1 E7:1 E7:1", bk: "E7 E7 E7 E7" }, { n: "Bars 5 to 8", seq: "A7:1 r:1 A7:1 A7:1 A7:1 r:1 A7:1 A7:1 E7:1 r:1 E7:1 E7:1 E7:1 r:1 E7:1 E7:1", bk: "A7 A7 E7 E7" }, { n: "Bars 9 to 12", seq: "B7:1 r:1 B7:1 B7:1 A7:1 r:1 A7:1 A7:1 E7:1 r:1 E7:1 E7:1 B7:1 r:1 B7:1 B7:1", bk: "B7 A7 E7 B7" }] },
+    { id: "g.island", inst: "guitar", lv: 6, bpm: 80, tag: "Original", title: "Island Offbeat",
+      blurb: "Reggae chops: play only on beats two and four, and let the band hold the beat.",
+      tips: ["Count one, TWO, three, FOUR and strike only on the capitals.", "Keep chops short: lift your fingers right after the strum."],
+      sec: [{ n: "Verse", seq: "r:1 Am:1 r:1 Am:1 r:1 Am:1 r:1 Am:1 r:1 Dm:1 r:1 Dm:1 r:1 Dm:1 r:1 Dm:1", bk: "Am Am Dm Dm" }, { n: "Chorus", seq: "r:1 G:1 r:1 G:1 r:1 C:1 r:1 C:1 r:1 Am:1 r:1 Am:1 r:1 Am:1 r:1 Am:1", bk: "G C Am Am" }] },
+    { id: "g.boxsolo", inst: "guitar", lv: 7, bpm: 92, tag: "Original", title: "Box Solo",
+      blurb: "A solo built on the A minor pentatonic box: a question, an answer and a fast run.",
+      tips: ["Stay in the box: frets 5 to 8.", "The fast run uses alternate picking: down, up, down, up."],
+      sec: [{ n: "Question", seq: "1.5 1.8 1.5 2.8 2.5 3.7 3.5:2 1.5 1.8 1.5 2.8 2.5 3.7 3.5:2", bk: "Am Am G G" }, { n: "Answer", seq: "3.7 3.5 3.7 2.8 2.5 2.8 2.5:2 1.8 1.5 2.8 2.5 3.7 3.5 5.5:2", bk: "Am Am G G" }, { n: "Fast run", seq: "1.5:0.5 1.8:0.5 1.5:0.5 2.8:0.5 2.5:0.5 2.8:0.5 2.5:0.5 3.7:0.5 3.5:0.5 3.7:0.5 3.5:0.5 4.7:0.5 4.5:0.5 4.7:0.5 4.5:0.5 5.7:0.5 5.5:4", bk: "Am Am Am" }] },
+    { id: "g.autumn", inst: "guitar", lv: 7, bpm: 78, tag: "Original", title: "Autumn Chords",
+      blurb: "Seventh chords that glide from one to the next. Warm and a little jazzy.",
+      tips: ["Many of these chords share fingers. Look for the finger that stays.", "Play every chord cleanly before you worry about speed."],
+      sec: [{ n: "Falling leaves", seq: "Am7:2 Am7:2 D7:2 D7:2 Gmaj7:2 Gmaj7:2 Cmaj7:4", bk: "Am7 D7 Gmaj7 Cmaj7" }, { n: "Fireside", seq: "Dm7:2 Dm7:2 G7:2 G7:2 Cmaj7:2 Cmaj7:2 Am7:4", bk: "Dm7 G7 Cmaj7 Am7" }] },
+    { id: "g.finale", inst: "guitar", lv: 8, bpm: 88, tag: "Original", title: "Full Band Finale",
+      blurb: "Five parts, twenty bars, chords with different patterns. Your guitar assessment piece.",
+      tips: ["Plan the five parts: verse and chorus are the heart.", "Keep the beat steady through the bridge: it is the hardest part."],
+      sec: [{ n: "Verse", seq: "G:1 G:2 G:1 D:1 D:2 D:1 Em:1 Em:2 Em:1 C:1 C:2 C:1", bk: "G D Em C" }, { n: "Chorus", seq: "C:4 G:4 D:4 Em:2 Em:2", bk: "C G D Em" }, { n: "Bridge", seq: "Am7:2 Am7:2 D7:2 D7:2 Bm:4 Bm:4", bk: "Am7 D7 Bm Bm" }, { n: "Last chorus", seq: "C:4 G:4 D:4 Em:2 Em:2", bk: "C G D Em" }, { n: "Outro", seq: "G:4 Gmaj7:4 C:4 G:4", bk: "G Gmaj7 C G" }] },
+    { id: "g.stadium", inst: "guitar", lv: 8, bpm: 100, tag: "Original", title: "Stadium",
+      blurb: "Power chords, chugs and gaps at speed. A rock piece to prove your control.",
+      tips: ["Chug on the short ones and let the last chord ring.", "Mute the strings you are not playing."],
+      sec: [{ n: "Riff", seq: "E5:1 E5:1 E5:1 r:1 A5:1 A5:1 A5:1 r:1 D5:1 D5:1 D5:1 r:1 E5:4", bk: "E A D E" }, { n: "Chorus", seq: "G5:2 G5:2 A5:2 A5:2 D5:2 D5:2 E5:4", bk: "G A D E" }, { n: "Riff again", seq: "A5:1 A5:1 A5:1 r:1 E5:1 E5:1 E5:1 r:1 G5:1 G5:1 G5:1 r:1 D5:2 D5:2", bk: "A E G D" }, { n: "Bridge", seq: "C5:4 C5:4 D5:4 D5:4", bk: "C C D D" }, { n: "Last riff", seq: "E5:1 E5:1 E5:1 r:1 A5:1 A5:1 A5:1 r:1 D5:1 D5:1 D5:1 r:1 E5:4", bk: "E A D E" }] }
+    ,{ id: "p.waltz", inst: "piano", lv: 9, bpm: 112, bpb: 3, tag: "Original, 3/4", title: "Moonlit Waltz",
+      blurb: "A waltz in A minor with a bass note and chords in the left hand and a singing tune above. Three beats to the bar.",
+      tips: ["Count one-two-three. The bass lands on one, the chords on two and three.", "Four notes at once on some beats: curve your fingers and press together.", "Shape the phrase: lean into the first beat of each bar."],
+      sec: [{ n: "Theme", seq: "A3+E5:1 E4+A4+C5:1 E4+A4+B4:1 D4+D5:1 F4+A4+C5:1 F4+A4+D5:1 E3+B4:1 G#4+B4+D5:1 G#4+B4+E5:1 A3+C5:1 E4+A4:2", bk: "Am Dm E Am" }, { n: "Bridge", seq: "C4+E5:1 E4+G4+C5:1 E4+G4+C5:1 G3+D5:1 D4+G4+B4:1 D4+G4+B4:1 A3+C5:1 E4+A4+C5:1 E4+A4+B4:1 E3+B4:1 G#4+B4+D5:1 G#4+B4+E5:1", bk: "C G Am E" }, { n: "Return", seq: "D4+D5:1 F4+A4+C5:1 F4+A4+D5:1 E3+B4:1 G#4+B4+D5:1 G#4+B4+E5:1 A3+C5:1 E4+A4+C5:1 E4+A4+E5:1 A3+A4+C5+E5:3", bk: "Dm E Am Am" }] },
+    { id: "p.groove", inst: "piano", lv: 9, bpm: 96, tag: "Original, funk", title: "Sixteenth Street",
+      blurb: "A funk-style groove in sixteenth notes, then a break of short stabs. Fast, exact and relentless.",
+      tips: ["Sixteen notes to a bar: count one-e-and-a, two-e-and-a.", "Keep your wrist loose and let your fingers do the work.", "In the break, the rests are as important as the chords."],
+      sec: [{ n: "Groove", seq: "A3+A4:0.25 C5:0.25 E5:0.25 C5:0.25 A4:0.25 C5:0.25 E5:0.25 D5:0.25 A3+C5:0.25 E5:0.25 G5:0.25 E5:0.25 D5:0.25 C5:0.25 A4:0.25 G4:0.25 A3+A4:0.25 C5:0.25 E5:0.25 C5:0.25 A4:0.25 C5:0.25 E5:0.25 D5:0.25 A3+C5:0.25 E5:0.25 G5:0.25 E5:0.25 E5:0.25 D5:0.25 C5:0.25 A4:0.25 D4+D5:0.25 F5:0.25 G5:0.25 F5:0.25 D5:0.25 F5:0.25 G5:0.25 G5:0.25 D4+F5:0.25 G5:0.25 G5:0.25 F5:0.25 D5:0.25 F5:0.25 A4:0.25 D5:0.25 A3+A4:0.25 C5:0.25 E5:0.25 C5:0.25 A4:0.25 C5:0.25 E5:0.25 C5:0.25 A3+A4+C5+E5:2", bk: "Am Am Dm Am" }, { n: "Break", seq: "A3+F4+A4+C5:0.75 r:0.25 A3+F4+A4+C5:0.75 r:0.25 A3+F4+A4+C5:0.5 r:0.5 F4+A4+C5:1 G3+G4+B4+D5:0.75 r:0.25 G3+G4+B4+D5:0.75 r:0.25 G3+G4+B4+D5:0.5 r:0.5 G4+B4+D5:1 A3+A4+C5+E5:0.75 r:0.25 A3+A4+C5+E5:0.75 r:0.25 A3+A4+C5+E5:0.5 r:0.5 A4+C5+E5:1 A3+A4+C5+E5:0.75 r:0.25 A3+A4+C5+E5:0.75 r:0.25 A3+A4+C5+E5:2", bk: "F G Am Am" }] },
+    { id: "p.barca", inst: "piano", lv: 10, bpm: 144, bpb: 6, tag: "Original, 6/8", title: "Barcarolle by Lamplight",
+      blurb: "A rocking 6/8 piece with a rolling left hand and a long melody on top. The kind of piece that shows control.",
+      tips: ["Six pulses to the bar: feel it as two groups of three.", "The melody sits on pulses one and four. Everything else is the gentle roll.", "Keep the roll even and quiet so the tune sings."],
+      sec: [{ n: "Theme", seq: "C4+E5:1 E4:1 G4:1 C4+D5:1 E4:1 G4:1 G3+D5:1 B3:1 D4:1 G3+B4:1 B3:1 D4:1 A3+C5:1 C4:1 E4:1 A3+B4:1 C4:1 E4:1 F3+A4:1 A3:1 C4:1 F3+G4:1 A3:1 C4:1", bk: "C G Am F" }, { n: "Rising", seq: "F3+C5:1 A3:1 C4:1 F3+A4:1 A3:1 C4:1 C4+E5:1 E4:1 G4:1 C4+D5:1 E4:1 G4:1 G3+B4:1 B3:1 D4:1 G3+D5:1 B3:1 D4:1 C4+E4+G4+C5:6", bk: "F C G C" }, { n: "Return", seq: "E3+B4:1 G3:1 B3:1 E3+G4:1 G3:1 B3:1 A3+E5:1 C4:1 E4:1 A3+C5:1 C4:1 E4:1 F3+C5:1 A3:1 C4:1 F3+A4:1 A3:1 C4:1 G3+D4+G4+B4:6", bk: "Em Am F G" }] },
+
+    { id: "g.waltz", inst: "guitar", lv: 9, bpm: 120, bpb: 3, tag: "Original, 3/4", title: "Moonlit Waltz (fingerstyle)",
+      blurb: "A fingerstyle waltz: a bass note then two higher notes, bar after bar. Three beats to the bar.",
+      tips: ["Thumb on the bass strings, fingers on the high strings.", "Count one-two-three with the bass on one.", "Keep the chord shape held down for the whole bar."],
+      sec: [{ n: "Theme", seq: "5.0:1 3.2:0.5 2.1:0.5 1.0:1 4.0:1 3.2:0.5 2.3:0.5 1.1:1 6.0:1 3.1:0.5 2.0:0.5 1.0:1 5.0:1 3.2:0.5 2.1:0.5 1.0:1", bk: "Am Dm E Am" }, { n: "Bridge", seq: "5.3:1 3.0:0.5 2.1:0.5 1.0:1 6.3:1 3.0:0.5 2.0:0.5 1.3:1 5.0:1 3.2:0.5 2.1:0.5 1.0:1 6.0:1 3.1:0.5 2.0:0.5 1.0:1", bk: "C G Am E" }, { n: "Return", seq: "4.0:1 3.2:0.5 2.3:0.5 1.1:1 6.0:1 3.1:0.5 2.0:0.5 1.0:1 5.0:1 3.2:0.5 2.1:0.5 1.0:1 5.0:3", bk: "Dm E Am Am" }] },
+    { id: "g.funk", inst: "guitar", lv: 9, bpm: 96, tag: "Original, funk", title: "Sixteenth Funk",
+      blurb: "Short, tight chord chops with gaps, sixteenth-note funk. Stay relaxed and keep the arm moving.",
+      tips: ["Think of the strumming arm as a constant swing. You only hit on the marked beats.", "Cut each chop short with your fretting hand.", "Learn one bar and repeat it."],
+      sec: [{ n: "Verse", seq: "Em7:0.5 Em7:0.25 r:0.25 Em7:0.5 r:0.5 Em7:0.25 Em7:0.25 r:0.5 Em7:1 Em7:0.5 Em7:0.25 r:0.25 Em7:0.5 r:0.5 Em7:0.25 Em7:0.25 r:0.5 Em7:1 Am7:0.5 Am7:0.25 r:0.25 Am7:0.5 r:0.5 Am7:0.25 Am7:0.25 r:0.5 Am7:1 Em7:0.5 Em7:0.25 r:0.25 Em7:0.5 r:0.5 Em7:0.25 Em7:0.25 r:0.5 Em7:1", bk: "Em7 Em7 Am7 Em7" }, { n: "Turn", seq: "Am7:0.5 Am7:0.25 r:0.25 Am7:0.5 r:0.5 Am7:0.25 Am7:0.25 r:0.5 Am7:1 D7:0.5 D7:0.25 r:0.25 D7:0.5 r:0.5 D7:0.25 D7:0.25 r:0.5 D7:1 Em7:0.5 Em7:0.25 r:0.25 Em7:0.5 r:0.5 Em7:0.25 Em7:0.25 r:0.5 Em7:1 Em7:0.5 r:0.5 Em7:0.5 r:0.5 Em7:2", bk: "Am7 D7 Em7 Em7" }] },
+    { id: "g.barca", inst: "guitar", lv: 10, bpm: 138, bpb: 6, tag: "Original, 6/8", title: "Barcarolle (fingerstyle)",
+      blurb: "A rolling 6/8 fingerstyle piece across four chords. Six steady pulses to the bar.",
+      tips: ["Feel two groups of three in every bar.", "Hold each chord shape and let the notes ring into each other.", "Keep the thumb steady: it sets the pulse."],
+      sec: [{ n: "Theme", seq: "5.3:1 3.0:1 2.1:1 1.0:1 2.1:1 3.0:1 6.3:1 4.0:1 3.0:1 2.0:1 3.0:1 4.0:1 5.0:1 3.2:1 2.1:1 1.0:1 2.1:1 3.2:1 6.1:1 3.2:1 2.1:1 1.1:1 2.1:1 3.2:1", bk: "C G Am F" }, { n: "Rising", seq: "6.1:1 3.2:1 2.1:1 1.1:1 2.1:1 3.2:1 5.3:1 3.0:1 2.1:1 1.0:1 2.1:1 3.0:1 6.3:1 4.0:1 3.0:1 2.0:1 3.0:1 4.0:1 5.3:6", bk: "F C G C" }, { n: "Return", seq: "6.0:1 4.2:1 3.0:1 2.0:1 3.0:1 4.2:1 5.0:1 3.2:1 2.1:1 1.0:1 2.1:1 3.2:1 6.1:1 3.2:1 2.1:1 1.1:1 2.1:1 3.2:1 6.3:6", bk: "Em Am F G" }] }
+    ,{ id: "pc.pop", inst: "piano", lv: 9, bpm: 78, tag: "Chart", title: "Chart: Pop Ballad",
+      blurb: "A lead sheet for a pop ballad. Accompany it from the chords alone, with the backing band.",
+      tips: ["Know your triads in root position before you start.", "Look one chord ahead: the chart tells you what is coming."],
+      chart: { pat: "whole", form: [{ n: "Verse", bars: ["C", "G", "Am", "F", "C", "G", "F", "G"] }, { n: "Chorus", bars: ["F", "C", "G", "Am", "F", "C", "G", "C"] }] } },
+    { id: "pc.soul", inst: "piano", lv: 9, bpm: 84, tag: "Chart", title: "Chart: Soul Sevenths",
+      blurb: "Seventh chords with a 3-3-2 push. Keep the rhythm and find every chord from the name.",
+      tips: ["Seventh chords have four notes: stack thirds from the root.", "The 3-3-2 rhythm is: one-two-three, one-two-three, one-two."],
+      chart: { pat: "332", form: [{ n: "Verse", bars: ["Cmaj7", "Am7", "Dm7", "G7", "Em7", "A7", "Dm7", "G7"] }, { n: "Chorus", bars: ["Fmaj7", "Em7", "Dm7", "G7", "Cmaj7", "A7", "Dm7|G7", "Cmaj7"] }] } },
+    { id: "pc.blues", inst: "piano", lv: 10, bpm: 92, tag: "Chart", title: "Chart: Blues in A",
+      blurb: "A twelve-bar blues chart with stabs. Know the form and the sevenths.",
+      tips: ["A7, D7 and E7: A is I, D is IV and E is V.", "Stabs: hit on one, hit on three, hit on the and of three, hit on four."],
+      chart: { pat: "stab", form: [{ n: "Bars 1 to 4", bars: ["A7", "A7", "A7", "A7"] }, { n: "Bars 5 to 8", bars: ["D7", "D7", "A7", "A7"] }, { n: "Bars 9 to 12", bars: ["E7", "D7", "A7", "E7"] }] } },
+    { id: "pc.key", inst: "piano", lv: 10, bpm: 88, tag: "Chart", title: "Chart: Key Change",
+      blurb: "A verse in C, a chorus that lifts to D, and a bar that changes chords half way. Read ahead.",
+      tips: ["The key change happens at the chorus. Every chord moves up a step.", "Where two chords share a bar, give each two beats."],
+      chart: { pat: "332", form: [{ n: "Verse in C", bars: ["C", "Am", "F", "G", "C", "Am", "F|G", "C"] }, { n: "Chorus in D", bars: ["D", "Bm", "G", "A", "D", "Bm", "G|A", "D"] }] } },
+    { id: "gc.pop", inst: "guitar", lv: 9, bpm: 78, tag: "Chart", title: "Chart: Pop Ballad",
+      blurb: "A lead sheet for a pop ballad. Accompany it from the chords alone, with the backing band.",
+      tips: ["Strum once on each chord and change on time.", "Look one chord ahead: the chart tells you what is coming."],
+      chart: { pat: "whole", form: [{ n: "Verse", bars: ["C", "G", "Am", "F", "C", "G", "F", "G"] }, { n: "Chorus", bars: ["F", "C", "G", "Am", "F", "C", "G", "C"] }] } },
+    { id: "gc.soul", inst: "guitar", lv: 9, bpm: 84, tag: "Chart", title: "Chart: Soul Sevenths",
+      blurb: "Seventh chords with a 3-3-2 push. Keep the rhythm and find every shape from the name.",
+      tips: ["Many seventh shapes are small changes to the chord you know.", "The 3-3-2 rhythm is: one-two-three, one-two-three, one-two."],
+      chart: { pat: "332", form: [{ n: "Verse", bars: ["Cmaj7", "Am7", "Dm7", "G7", "Em7", "A7", "Dm7", "G7"] }, { n: "Chorus", bars: ["Fmaj7", "Em7", "Dm7", "G7", "Cmaj7", "A7", "Dm7|G7", "Cmaj7"] }] } },
+    { id: "gc.blues", inst: "guitar", lv: 10, bpm: 92, tag: "Chart", title: "Chart: Blues in A",
+      blurb: "A twelve-bar blues chart with stabs. Know the form and the sevenths.",
+      tips: ["A7, D7 and E7: A is I, D is IV and E is V.", "Stabs: hit on one, hit on three, hit on the and of three, hit on four."],
+      chart: { pat: "stab", form: [{ n: "Bars 1 to 4", bars: ["A7", "A7", "A7", "A7"] }, { n: "Bars 5 to 8", bars: ["D7", "D7", "A7", "A7"] }, { n: "Bars 9 to 12", bars: ["E7", "D7", "A7", "E7"] }] } },
+    { id: "gc.key", inst: "guitar", lv: 10, bpm: 88, tag: "Chart", title: "Chart: Key Change",
+      blurb: "A verse in C, a chorus that lifts to D, and a bar that changes chords half way. Read ahead.",
+      tips: ["The key change happens at the chorus. Every chord moves up a step.", "Where two chords share a bar, give each two beats."],
+      chart: { pat: "332", form: [{ n: "Verse in C", bars: ["C", "Am", "F", "G", "C", "Am", "F|G", "C"] }, { n: "Chorus in D", bars: ["D", "Bm", "G", "A", "D", "Bm", "G|A", "D"] }] } }
+    ,{ id: "pc.folk", inst: "piano", lv: 9, bpm: 100, tag: "Chart", title: "Chart: Folk Rock in G",
+      blurb: "A driving folk-rock chart. Four chords, a chorus that starts on the IV, and no room to hesitate.",
+      tips: ["G, D, Em and C are the four chords of this song. Learn the order, then the feel.","The chorus starts on C. Look ahead one bar so the change is on time."],
+      chart: { pat: "332", form: [{ n: "Verse", bars: ["G","D","Em","C","G","D","C","G"] },{ n: "Chorus", bars: ["C","G","D","Em","C","G","D","D"] }] } }
+    ,{ id: "pc.gospel", inst: "piano", lv: 10, bpm: 86, tag: "Chart", title: "Chart: Gospel Turnaround",
+      blurb: "A gospel-style chart with the sad minor IV chord and a turnaround. The Fm is the colour of the whole piece.",
+      tips: ["F to Fm is one note moving. Hear how it darkens the sound.","The turnaround at the end of each part (A7, Dm7, G7) pulls you back to the start."],
+      chart: { pat: "332", form: [{ n: "Verse", bars: ["C","C7","F","Fm","C","G7","C","G7"] },{ n: "Chorus", bars: ["F","C","Dm7","G7","C","A7","Dm7","G7"] }] } }
+    ,{ id: "pc.minor", inst: "piano", lv: 10, bpm: 92, tag: "Chart", title: "Chart: Minor Turn",
+      blurb: "A minor-key chart that uses sevenths and a major chord borrowed from outside the key. Read every symbol.",
+      tips: ["Am, Am7, Dm7, G7 then Cmaj7 and Fmaj7: the chords walk down a ladder.","Bb is a colour chord. Expect it and place it on the beat."],
+      chart: { pat: "332", form: [{ n: "Verse", bars: ["Am","Am7","Dm7","G7","Cmaj7","Fmaj7","E7","Am"] },{ n: "Chorus", bars: ["Dm7","G7","Cmaj7","Fmaj7","Bb","E7","Am","E7"] }] } }
+    ,{ id: "pc.lift", inst: "piano", lv: 10, bpm: 90, tag: "Chart", title: "Chart: Step Up",
+      blurb: "A verse in G whose chorus lifts to A. Every chord moves up a step, and two bars share chords.",
+      tips: ["The key change is a plain move up a step. G becomes A, Em becomes F#m, C becomes D, D becomes E.","In the shared bars, give each chord two beats."],
+      chart: { pat: "332", form: [{ n: "Verse in G", bars: ["G","Em","C","D","G","Em","C|D","G"] },{ n: "Chorus in A", bars: ["A","F#m","D","E","A","F#m","D|E","A"] }] } }
+    ,{ id: "gc.folk", inst: "guitar", lv: 9, bpm: 100, tag: "Chart", title: "Chart: Folk Rock in G",
+      blurb: "A driving folk-rock chart. Four chords, a chorus that starts on the IV, and no room to hesitate.",
+      tips: ["G, D, Em and C are the four chords of this song. Learn the order, then the feel.","The chorus starts on C. Look ahead one bar so the change is on time."],
+      chart: { pat: "332", form: [{ n: "Verse", bars: ["G","D","Em","C","G","D","C","G"] },{ n: "Chorus", bars: ["C","G","D","Em","C","G","D","D"] }] } }
+    ,{ id: "gc.gospel", inst: "guitar", lv: 10, bpm: 86, tag: "Chart", title: "Chart: Gospel Turnaround",
+      blurb: "A gospel-style chart with the sad minor IV chord and a turnaround. The Fm is the colour of the whole piece.",
+      tips: ["F to Fm is one note moving. Hear how it darkens the sound.","The turnaround at the end of each part (A7, Dm7, G7) pulls you back to the start."],
+      chart: { pat: "332", form: [{ n: "Verse", bars: ["C","C7","F","Fm","C","G7","C","G7"] },{ n: "Chorus", bars: ["F","C","Dm7","G7","C","A7","Dm7","G7"] }] } }
+    ,{ id: "gc.minor", inst: "guitar", lv: 10, bpm: 92, tag: "Chart", title: "Chart: Minor Turn",
+      blurb: "A minor-key chart that uses sevenths and a major chord borrowed from outside the key. Read every symbol.",
+      tips: ["Am, Am7, Dm7, G7 then Cmaj7 and Fmaj7: the chords walk down a ladder.","Bb is a colour chord. Expect it and place it on the beat."],
+      chart: { pat: "332", form: [{ n: "Verse", bars: ["Am","Am7","Dm7","G7","Cmaj7","Fmaj7","E7","Am"] },{ n: "Chorus", bars: ["Dm7","G7","Cmaj7","Fmaj7","Bb","E7","Am","E7"] }] } }
+    ,{ id: "gc.lift", inst: "guitar", lv: 10, bpm: 90, tag: "Chart", title: "Chart: Step Up",
+      blurb: "A verse in G whose chorus lifts to A. Every chord moves up a step, and two bars share chords.",
+      tips: ["The key change is a plain move up a step. G becomes A, Em becomes F#m, C becomes D, D becomes E.","In the shared bars, give each chord two beats."],
+      chart: { pat: "332", form: [{ n: "Verse in G", bars: ["G","Em","C","D","G","Em","C|D","G"] },{ n: "Chorus in A", bars: ["A","F#m","D","E","A","F#m","D|E","A"] }] } }
+    ,{ id: "p.strut", inst: "piano", lv: 10, bpm: 112, tag: "Original, ragtime", title: "Lamplight Strut",
+      blurb: "An original ragtime-style piece: an oom-pah left hand with a syncopated tune above. Steady hands, bouncing rhythm.",
+      tips: ["Left hand is a bass note, then a chord, then a bass note, then a chord. Keep it like a metronome.", "The tune lands between the beats. Count one-and-two-and and play the tune on the ands.", "Four notes on a beat are four fingers pressing together. Curve your fingers."],
+      sec: [{ n: "Strut", seq: "C4+E5:0.5 G5:0.5 E4+G4+E5:0.5 C5:0.5 C4+E5:0.5 G5:0.5 E4+G4+C5:1 C4+D5:0.5 E5:0.5 E4+G4+C5:0.5 A4:0.5 C4+G4:1 E4+G4:1 D4+F5:0.5 D5:0.5 F4+B4+D5:0.5 G5:0.5 D4+F5:0.5 D5:0.5 F4+B4+D5:1 C4+E5:1 E4+G4+C5:1 C4+G4+E5:2", bk: "C C G7 C" }, { n: "Climb", seq: "F4+A5:0.5 F5:0.5 A4+C5+F5:0.5 C5:0.5 F4+A4:0.5 C5:0.5 A4+C5+F5:1 C4+G5:0.5 E5:0.5 E4+G4+C5:0.5 G4:0.5 C4+E5:0.5 G5:0.5 E4+G4+C5+E5:1 D4+B4:0.5 D5:0.5 F4+B4+D5:0.5 B4:0.5 D4+G4:0.5 B4:0.5 F4+B4+D5:1 C4+C5:1 E4+G4:0.5 E4+G4:0.5 C4+E4+G4+C5:2", bk: "F C G7 C" }] }
+    ,{ id: "g.study", inst: "guitar", lv: 10, bpm: 100, tag: "Original, fingerstyle", title: "Arpeggio Study in A minor",
+      blurb: "A classical-style fingerstyle study: eight even notes in every bar, a different chord shape under each. It rewards patience and a relaxed hand.",
+      tips: ["The thumb plays the bass note on the beat. The other fingers take the higher strings.", "Keep every note even. Slow and clean beats fast and rough.", "Hold the whole chord shape down for the whole bar so the notes ring together."],
+      sec: [{ n: "Theme", seq: "5.0:0.5 3.2:0.5 2.1:0.5 1.0:0.5 2.1:0.5 3.2:0.5 2.1:0.5 1.0:0.5 4.0:0.5 3.2:0.5 2.3:0.5 1.1:0.5 2.3:0.5 3.2:0.5 2.3:0.5 1.1:0.5 6.0:0.5 4.2:0.5 3.1:0.5 2.0:0.5 1.0:0.5 2.0:0.5 3.1:0.5 2.0:0.5 5.0:0.5 3.2:0.5 2.1:0.5 1.0:0.5 2.1:0.5 3.2:0.5 2.1:0.5 1.0:0.5", bk: "Am Dm E Am" }, { n: "Turn", seq: "5.3:0.5 3.0:0.5 2.1:0.5 1.0:0.5 2.1:0.5 3.0:0.5 2.1:0.5 1.0:0.5 6.3:0.5 4.0:0.5 3.0:0.5 2.0:0.5 1.3:0.5 2.0:0.5 3.0:0.5 2.0:0.5 4.0:0.5 3.2:0.5 2.3:0.5 1.1:0.5 2.3:0.5 3.2:0.5 2.3:0.5 1.1:0.5 6.0:0.5 4.2:0.5 3.1:0.5 2.0:0.5 1.0:0.5 2.0:0.5 3.1:0.5 2.0:0.5", bk: "C G Dm E" }, { n: "Return", seq: "5.0:0.5 3.2:0.5 2.1:0.5 1.0:0.5 2.1:0.5 3.2:0.5 2.1:0.5 1.0:0.5 4.0:0.5 3.2:0.5 2.3:0.5 1.1:0.5 2.3:0.5 3.2:0.5 2.3:0.5 1.1:0.5 6.0:0.5 4.2:0.5 3.1:0.5 2.0:0.5 1.0:0.5 2.0:0.5 3.1:0.5 2.0:0.5 5.0:4", bk: "Am Dm E Am" }] }
+  ];
+
+  var SONGS = [], SG_BY = {}, SG = { inst: null, cur: null, bk: true, queue: [], qi: 0, listening: false }, SGP = {};
+  try { SGP = JSON.parse(localStorage.getItem("yobeat-songs") || "{}") || {}; } catch (e) { SGP = {}; }
+  try { SG.bk = localStorage.getItem("yobeat-bk") !== "0"; } catch (e) {}
+  function sgSave() { try { localStorage.setItem("yobeat-songs", JSON.stringify(SGP)); } catch (e) {} }
+
+  /* ---- Chart songs: only the chords are given. The player must know the notes (piano) or the shapes (guitar). ---- */
+  var SG_PAT = { whole: [[4, 1]], "332": [[1.5, 1], [1.5, 1], [1, 1]], stab: [[1, 1], [1, 0], [0.5, 1], [0.5, 0], [1, 1]] };
+  function sgNoteName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
+  /* Root position, root as the lowest note, nearest at or above the G below middle C. */
+  function sgVoice(name) {
+    var c = tChord(name), cur, out, k, n;
+    if (!c) return null;
+    cur = 55 + (((c.root - 55) % 12) + 12) % 12; out = [cur];
+    for (k = 1; k < c.pcs.length; k++) { n = cur + 1; while (n % 12 !== c.pcs[k] % 12) n++; cur = n; out.push(n); }
+    return out;
+  }
+  function sgChartExpand(src) {
+    var inst = src.inst, bp = src.bpb || 4, secs = [];
+    src.chart.form.forEach(function (f) {
+      var toks = [], bk = [], names = {}, b = 0;
+      f.bars.forEach(function (bar) {
+        var parts = bar.split("|"), slot = bp / parts.length;
+        bk.push(bar);
+        parts.forEach(function (ch) {
+          var pat = parts.length === 1 && slot === 4 ? SG_PAT[src.chart.pat || "whole"] : [[slot, 1]];
+          pat.forEach(function (h) {
+            if (!h[1]) { toks.push("r:" + h[0]); }
+            else {
+              var v = inst === "piano" ? sgVoice(ch) : null;
+              toks.push((v ? v.map(sgNoteName).join("+") : ch) + ":" + h[0]);
+              names[String(Math.round(b * 1000))] = ch;
+            }
+            b += h[0];
+          });
+        });
+      });
+      secs.push({ n: f.n, seq: toks.join(" "), bk: bk.join(" "), names: names });
+    });
+    return secs;
+  }
+  function sgBuild(src) {
+    if (src.chart) src.sec = sgChartExpand(src);
+    var errs = [], off = 0, ev = [], bk = [], secs = [], bp = src.bpb || 4;
+    src.sec.forEach(function (s) {
+      var type = src.inst === "piano" ? "melody" : (/^\d\./.test(s.seq) ? "tab" : "chords"), e = [], rel = tSeq(src.inst, type, s.seq, e, 110);
+      if (!rel.length) { errs.push(src.id + " " + s.n + ": " + (e[0] || "invalid")); return; }
+      var len = Math.ceil(rel.reduce(function (m, x) { return Math.max(m, x.b + x.d); }, 0) / bp - 1e-9) * bp, bars = len / bp, chs = s.bk.split(" ");
+      while (chs.length < bars) chs.push(chs[chs.length - 1]);
+      chs = chs.slice(0, bars);
+      secs.push({ n: s.n, start: off, len: len, bars: bars, ev: rel, bk: chs });
+      if (s.names) {
+        var seen = {};
+        rel.forEach(function (x) {
+          var nm = s.names[String(Math.round(x.b * 1000))], k2 = String(Math.round(x.b * 1000));
+          if (nm) { if (seen[k2]) x.hide = true; else { seen[k2] = 1; x.label = nm; } }
+        });
+      }
+      rel.forEach(function (x) { ev.push({ b: x.b + off, d: x.d, kind: x.kind, key: x.key, label: x.label, hide: !!x.hide }); });
+      bk = bk.concat(chs);
+      off += len;
+    });
+    if (errs.length) return { err: errs };
+    return { id: src.id, inst: src.inst, lv: src.lv, bpm: src.bpm, tag: src.tag, title: src.title, blurb: src.blurb, tips: src.tips, secs: secs, ev: ev, bk: bk, bars: off / bp, bpb: bp, chart: src.chart ? src.chart : null };
+  }
+  SG_SRC.forEach(function (s, n) { var r = sgBuild(s); r.n = n; if (r.err) { if (window.console) console.warn(r.err.join("; ")); } else { SONGS.push(r); SG_BY[r.id] = r; } });
+  SONGS.sort(function (a, b) { return a.inst === b.inst ? a.lv - b.lv || a.n - b.n : a.n - b.n; });
+  function sgPass(song) { return song.lv <= 4 ? 0.7 : song.lv <= 6 ? 0.75 : song.lv <= 8 ? 0.8 : song.lv === 9 ? 0.85 : 0.88; }
+  function sgGold(song) { return Math.max(0.9, sgPass(song) + 0.05); }
+  var SG_PRO = { 9: "Pro I: session ready", 10: "Pro II: stage ready" };
+  function sgLvTitle(inst, L) { return L <= 8 ? CUR[inst][L - 1].title : SG_PRO[L]; }
+  function sgPassed(id) { return (lsStars["song:" + id] || 0) >= 2; }
+  function sgPctFmt(id) { return SGP[id] ? Math.round(SGP[id].best * 100) + "%" : ""; }
+
+  /* ---- Backing band: a soft bass line and a light drum kit, made from oscillators and noise ---- */
+  var SG_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  function sgRoot(ch) { var m = /^([A-G])([#b]?)/.exec(ch || "C"); return m ? (SG_PC[m[1]] + (m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0) + 12) % 12 : 0; }
+  function sgBass(t, midi, dur) {
+    var o = ctx.createOscillator(), g = ctx.createGain(), f = ctx.createBiquadFilter();
+    o.type = "triangle"; o.frequency.value = midiFreq(midi);
+    f.type = "lowpass"; f.frequency.value = 520;
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.34, t + 0.015); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(f); f.connect(g); g.connect(master);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  function sgKick(t) {
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(130, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.22);
+  }
+  function sgNoiseHit(t, type, freq, peak, dur) {
+    var s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    s.buffer = noiseBuf; f.type = type; f.frequency.value = freq;
+    g.gain.setValueAtTime(peak, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    s.connect(f); f.connect(g); g.connect(master); s.start(t, Math.random() * 0.4); s.stop(t + dur + 0.02);
+  }
+  /* One beat of backing. beat counts from the first bar of the song (or of the practice slice). */
+  function sgBeat(bkBars, beat, t, spb, bpb) {
+    var bp = bpb || 4, bar = Math.floor(beat / bp), bt = beat % bp, ch = bkBars[bar];
+    if (!ch) return;
+    if (ch.indexOf("|") >= 0) { var pp = ch.split("|"); ch = bt < bp / 2 ? pp[0] : pp[1]; }
+    var root = 36 + sgRoot(ch);
+    if (bp === 3) {
+      if (bt === 0) { sgBass(t, root, spb * 1.8); sgKick(t); }
+      else sgNoiseHit(t, "highpass", 1800, 0.12, 0.09);
+    } else if (bp === 6) {
+      if (bt === 0) { sgBass(t, root, spb * 2.6); sgKick(t); }
+      else if (bt === 3) { sgBass(t, root + 7, spb * 2.4); sgNoiseHit(t, "highpass", 1800, 0.2, 0.13); }
+    } else {
+      if (bt === 0) sgBass(t, root, spb * 1.6);
+      else if (bt === 2) sgBass(t, root + 7, spb * 1.4);
+      else if (bt === 3) sgBass(t + spb * 0.5, root + 12, spb * 0.4);
+      if (bt === 0 || bt === 2) sgKick(t);
+      else sgNoiseHit(t, "highpass", 1800, 0.22, 0.13);
+    }
+    sgNoiseHit(t, "highpass", 7000, bp === 6 ? 0.05 : 0.07, 0.04);
+    if (bp !== 6) sgNoiseHit(t + spb / 2, "highpass", 7000, 0.04, 0.03);
+  }
+
+  /* ---- Listen: the whole song, or one section, with the band ---- */
+  function sgPlayEv(inst, ev, bpm, t0) {
+    var spb = 60 / bpm;
+    ev.forEach(function (e) {
+      var t = t0 + e.b * spb;
+      if (e.kind === "n") playMidi(e.key, t, Math.max(0.25, e.d * spb * 0.95), 0.8);
+      else if (e.kind === "f") { var q = e.key.split("-"); playMidi(G_LOW[Number(q[0])] + Number(q[1]), t, Math.max(0.3, e.d * spb * 0.95), 0.8); }
+      else G_LIB[e.key].forEach(function (f, k) { if (f >= 0) playMidi(G_LOW[k] + f, t + k * 0.028, Math.max(1.2, e.d * spb * 0.9), 0.75); });
+    });
+  }
+  function sgListen(song, k) {
+    initAudio(); lrnVoice(song.inst);
+    var sec = k === undefined ? null : song.secs[k], ev = sec ? sec.ev : song.ev, bks = sec ? sec.bk : song.bk, beats = (sec ? sec.len : song.bars * song.bpb), t0 = ctx.currentTime + 0.2, spb = 60 / song.bpm, i;
+    sgPlayEv(song.inst, ev, song.bpm, t0);
+    if (SG.bk) for (i = 0; i < beats; i++) sgBeat(bks, i, t0 + i * spb, spb, song.bpb);
+    SG.listening = true; sgRender();
+    clearTimeout(SG.lt);
+    SG.lt = setTimeout(function () { SG.listening = false; sgRender(); }, (beats * spb + 1.2) * 1000);
+  }
+
+  /* ---- Items for the lesson player ---- */
+  function sgSongItem(song) {
+    return { id: "song:" + song.id, inst: song.inst, name: song.title, level: "Song · Level " + song.lv, bpm: song.bpm, ev: song.ev, song: { id: song.id, perform: true, bkBars: song.bk, bpb: song.bpb, chart: !!song.chart } };
+  }
+  function sgSecItem(song, k) {
+    var s = song.secs[k];
+    return { id: "song:" + song.id + ":" + k, inst: song.inst, name: song.title + " · " + s.n, level: "Song · Level " + song.lv, bpm: song.bpm, ev: s.ev, song: { id: song.id, k: k, bkBars: s.bk, bpb: song.bpb, chart: !!song.chart } };
+  }
+  function sgFixItem(song, a, b) {
+    var lo = a * song.bpb, hi = (b + 1) * song.bpb, ev = song.ev.filter(function (e) { return e.b >= lo - 1e-6 && e.b < hi - 1e-6; }).map(function (e) { return { b: e.b - lo, d: e.d, kind: e.kind, key: e.key, label: e.label }; });
+    return { id: "song:" + song.id + ":fix", inst: song.inst, name: "Fix " + (a === b ? "bar " + (a + 1) : "bars " + (a + 1) + " to " + (b + 1)), level: "Slow practice · " + song.title, bpm: Math.max(40, Math.round(song.bpm * 0.75)), ev: ev, song: { id: song.id, fix: true, bkBars: song.bk.slice(a, b + 1), bpb: song.bpb, chart: !!song.chart } };
+  }
+  function sgOpenSection(song, k) { LS.mode = "wait"; lsOpen(sgSecItem(song, k)); }
+  function sgOpenPerform(song, inExam) { if (!inExam) SG.ex = null; LS.mode = "time"; lsOpen(sgSongItem(song)); }
+  function sgOpenFix(song, i) {
+    SG.qi = i;
+    var r = SG.queue[i];
+    LS.mode = "wait";
+    lsOpen(sgFixItem(song, r[0], r[1]));
+    lsEl.prog.textContent = "Listen first, then play it";
+    setTimeout(function () { if (LS.on && LS.state === "ready") lsHear(); }, 800);
+  }
+
+  /* ---- Marking, called by the lesson player when a song item finishes ---- */
+  function sgScore(e) { return e.state === "perfect" ? 1 : e.state === "good" ? 0.7 : e.state === "ok" ? 0.4 : 0; }
+  function sgRanges(bars) {
+    var out = [];
+    bars.forEach(function (b) {
+      var last = out[out.length - 1];
+      if (last && b - last[1] <= 1 && last[1] - last[0] < 2) last[1] = b; else out.push([b, b]);
+    });
+    return out;
+  }
+  function sgRangeText(r) { return r[0] === r[1] ? "bar " + (r[0] + 1) : "bars " + (r[0] + 1) + " to " + (r[1] + 1); }
+  function songAfter(l) {
+    if (typeof acadMark === "function") acadMark("s");
+    var sg = l.song, song = sg && SG_BY[sg.id];
+    if (!song) return null;
+    var out = { mark: false, coach: "", next: null, nextLabel: "" }, i;
+    lsEl.retry.hidden = false;
+    if (sg.fix) {
+      if (SG.qi + 1 < SG.queue.length) { out.next = function () { sgOpenFix(song, SG.qi + 1); }; out.nextLabel = "Next weak spot"; }
+      else { out.next = function () { sgOpenPerform(song); }; out.nextLabel = "Play the whole song"; }
+      out.coach = "Good. Play it a few times until it feels easy, then try the whole song again.";
+      return out;
+    }
+    if (sg.k !== undefined) {
+      if (sg.k + 1 < song.secs.length) { out.next = function () { sgOpenSection(song, sg.k + 1); }; out.nextLabel = "Next section"; }
+      else { out.next = function () { sgOpenPerform(song); }; out.nextLabel = "Perform the song"; }
+      out.coach = "Switch to Keep time when you can play it with no mistakes, then perform the whole song.";
+      return out;
+    }
+    if (!sg.perform || LS.mode !== "time") return out;
+    var bars = {}, acc = 0, n = LS.events.length;
+    LS.events.forEach(function (e) {
+      var bi = Math.floor((e.b + 1e-6) / song.bpb), o = bars[bi] || (bars[bi] = { n: 0, s: 0, miss: 0, early: 0, late: 0 }), s = sgScore(e);
+      o.n++; o.s += s; acc += s;
+      if (e.state === "miss") o.miss++;
+      else if (e.state === "ok") { if (e.dt < 0) o.early++; else o.late++; }
+    });
+    acc /= n;
+    var weak = [], lines = [];
+    Object.keys(bars).map(Number).sort(function (a, b) { return a - b; }).forEach(function (bi) {
+      var o = bars[bi], w = (LS.wb && LS.wb[bi]) || 0;
+      o.wrong = w;
+      if (o.s / o.n < 0.8 || w >= 2) {
+        weak.push(bi);
+        var why = [];
+        if (o.miss) why.push("missed " + o.miss + (o.miss === 1 ? " note" : " notes"));
+        if (o.early > o.late && o.early) why.push("played early");
+        else if (o.late) why.push("played late");
+        if (w >= 2) why.push(w + " wrong taps");
+        lines.push("Bar " + (bi + 1) + ": " + (why.join(", ") || "timing was off") + ".");
+      }
+    });
+    var thr = sgPass(song), gold = sgGold(song), stars = acc >= gold ? 3 : acc >= thr ? 2 : acc >= thr * 0.57 ? 1 : 0, pct = Math.floor(acc * 100);
+    var p = SGP[sg.id] || { best: 0, tries: 0 };
+    p.tries++; p.best = Math.max(p.best, acc); SGP[sg.id] = p; sgSave();
+    out.mark = true; out.stars = stars;
+    out.title = stars === 3 ? "Gold! " + pct + "%" : stars === 2 ? "Passed: " + pct + "%" : stars === 1 ? "Close: " + pct + "%" : "Not yet: " + pct + "%";
+    out.detail = "Pass mark " + Math.round(thr * 100) + "%, gold " + Math.round(gold * 100) + "%. " + (weak.length ? weak.length + (weak.length === 1 ? " bar needs" : " bars need") + " work." : stars >= 2 ? "Every bar was solid." : "Keep the beat steady.");
+    out.coach = lines.slice(0, 3).join(" ");
+    if (!lines.length) out.coach = stars >= 2 ? "Clean playing all the way through." : "Your timing drifted a little. Try the sections again in Wait mode, then perform.";
+    var ex = SG.ex;
+    if (ex && ex.inst === song.inst && ex.lv === song.lv && ex.queue[ex.i] === song.id) {
+      ex.results.push({ id: song.id, pct: pct, ok: stars >= 2 });
+      out.coach = (stars >= 2 ? "Passed. " : "Below the pass mark. ") + lines.slice(0, 2).join(" ");
+      if (ex.i + 1 < ex.queue.length) { out.next = function () { ex.i++; sgOpenPerform(SG_BY[ex.queue[ex.i]], true); }; out.nextLabel = "Next exam piece"; }
+      else if (ex.needEar) { out.next = function () { earStart(ex.inst, ex.lv >= 10 ? "p2" : "p1", "exam", function (res) { ex.ear = res; var fin = function () { sgExamFinish(ex); showView("songs"); sgOpenExamView(ex.inst, ex.lv); }; if (ex.needCmp) cmpStart(ex.inst, "exam", function (r) { ex.cmp = r; fin(); }); else fin(); }); }; out.nextLabel = "Ear and skills check"; }
+      else { sgExamFinish(ex); out.next = function () { showView("songs"); sgOpenExamView(ex.inst, ex.lv); }; out.nextLabel = "See your result"; }
+      lsEl.retry.hidden = true;
+      return out;
+    }
+    if (weak.length) {
+      SG.queue = sgRanges(weak);
+      out.next = function () { sgOpenFix(song, 0); };
+      out.nextLabel = stars >= 2 ? "Polish " + sgRangeText(SG.queue[0]) : "Fix " + sgRangeText(SG.queue[0]);
+      out.coach += " Tap the button and I will play it for you, then you try it slowly.";
+    } else if (stars >= 2) {
+      var nx = SONGS.filter(function (s) { return s.inst === song.inst && !sgPassed(s.id) && s.id !== song.id; })[0];
+      if (nx) { out.next = function () { showView("songs"); sgOpen(nx.id); }; out.nextLabel = "Next song: " + nx.title; }
+    }
+    return out;
+  }
+
+  /* ---- Songs tab ---- */
+    function sgSongStars(id) { return lsStars["song:" + id] || 0; }
+  function sgRenderList() {
+    var inst = SG.inst || STU.inst || "piano", list = $id("sg-list"), done = 0, all = SONGS.filter(function (s) { return s.inst === inst; });
+    list.innerHTML = "";
+    all.forEach(function (s) { if (sgPassed(s.id)) done++; });
+    $id("sg-sub").textContent = done + " of " + all.length + " songs passed. Play them all on the on-screen " + (inst === "piano" ? "piano" : "guitar") + ".";
+    Array.prototype.forEach.call($id("sg-inst").children, function (c) { c.setAttribute("aria-pressed", c.getAttribute("data-i") === inst ? "true" : "false"); });
+    var lvls = [];
+    all.forEach(function (s) { if (lvls.indexOf(s.lv) < 0) lvls.push(s.lv); });
+    lvls.forEach(function (L) {
+      list.appendChild(mk("h3", "sg-lv", "Level " + L + " · " + sgLvTitle(inst, L)));
+      var group = all.filter(function (s) { return s.lv === L; });
+      group.forEach(function (s) {
+        var b = mk("button", "skill"), ic = mk("span", "sico" + (sgPassed(s.id) ? " done" : ""), sgPassed(s.id) ? "\u2713" : "\u266A"), tx = mk("span", "stx"), st = sgSongStars(s.id);
+        tx.appendChild(mk("strong", "", s.title));
+        tx.appendChild(mk("small", "", s.tag + " \u00B7 " + s.secs.length + " parts \u00B7 " + s.bars + " bars" + (SGP[s.id] ? " \u00B7 best " + sgPctFmt(s.id) : "")));
+        b.appendChild(ic); b.appendChild(tx); b.appendChild(mk("span", "sg-st", starsText(st)));
+        b.addEventListener("click", function () { sgOpen(s.id); });
+        list.appendChild(b);
+      });
+      var rec = SGE[sgExKey(inst, L)], eb = mk("button", "skill sg-exam"), ei = mk("span", "sico" + (rec && rec.pass ? " done" : ""), rec && rec.pass ? "\u2713" : "\u2605"), et = mk("span", "stx");
+      et.appendChild(mk("strong", "", "Level " + L + " exam"));
+      et.appendChild(mk("small", "", rec && rec.pass ? "Passed \u00B7 " + Math.round(rec.avg) + "% \u00B7 view your certificate" : "Perform all " + group.length + " pieces once" + (L >= 9 ? ", then pass the ear and skills check," : "") + " to earn your certificate"));
+      eb.appendChild(ei); eb.appendChild(et);
+      eb.addEventListener("click", function () { sgOpenExamView(inst, L); });
+      list.appendChild(eb);
+    });
+    if (typeof earRenderCards === "function") earRenderCards(list, inst);
+  }
+  function sgOpen(id) {
+    SG.cur = id; SG.view = null;
+    $id("song-sheet").hidden = false;
+    document.body.classList.add("sheet-open");
+    sgRender();
+    $id("sg-body").scrollTop = 0;
+  }
+  function sgRender() {
+    var sh = $id("song-sheet");
+    if (sh.hidden) return;
+    if (SG.view) { sgRenderExam(); return; }
+    if (!SG.cur) return;
+    $id("sg-listen").hidden = false; $id("sg-play").textContent = "Perform";
+    var song = SG_BY[SG.cur], body = $id("sg-body"), st = sgSongStars(song.id);
+    $id("sg-meta").textContent = (song.inst === "piano" ? "Piano" : "Guitar") + " · Level " + song.lv + " · " + song.tag;
+    $id("sg-title").textContent = song.title;
+    body.innerHTML = "";
+    body.appendChild(mk("p", "sg-blurb", song.blurb));
+    if (song.chart) {
+      var ch = mk("div", "sg-chart");
+      song.chart.form.forEach(function (f) {
+        ch.appendChild(mk("h4", "sg-cs", f.n));
+        var g = mk("div", "sg-bars");
+        f.bars.forEach(function (b) { g.appendChild(mk("span", "sg-bar", b.split("|").join("  "))); });
+        ch.appendChild(g);
+      });
+      body.appendChild(ch);
+      body.appendChild(mk("p", "sg-p", song.inst === "piano" ? "Only the chords are shown. Play each chord in root position: the root is the lowest note, starting at or just above the G below middle C. Use Learn to see the notes light up, then Perform without them." : "Only the chords are shown. Tap the right chord on time. Use Learn to practise with the chords lit, then Perform without them."));
+    }
+    var res = mk("div", "sg-res");
+    res.appendChild(mk("span", "sg-bigst", starsText(st)));
+    res.appendChild(mk("span", "", SGP[song.id] ? "Best " + sgPctFmt(song.id) + " after " + SGP[song.id].tries + (SGP[song.id].tries === 1 ? " try" : " tries") + (sgPassed(song.id) ? ". Passed." : ". Pass mark is " + Math.round(sgPass(song) * 100) + "%.") : "Not played yet. Pass mark " + Math.round(sgPass(song) * 100) + "%, gold " + Math.round(sgGold(song) * 100) + "%."));
+    body.appendChild(res);
+    var bkc = mk("button", "chip", SG.bk ? "Backing band: on" : "Backing band: off");
+    bkc.setAttribute("aria-pressed", SG.bk ? "true" : "false");
+    bkc.addEventListener("click", function () { SG.bk = !SG.bk; try { localStorage.setItem("yobeat-bk", SG.bk ? "1" : "0"); } catch (e) {} sgRender(); });
+    body.appendChild(bkc);
+    body.appendChild(mk("h3", "sg-h", "1. Listen"));
+    body.appendChild(mk("p", "sg-p", "Hear the whole piece with the band. Count along: one, two, three, four."));
+    var h = mk("h3", "sg-h", "2. Learn each part");
+    body.appendChild(h);
+    song.secs.forEach(function (s, k) {
+      var row = mk("div", "sg-row"), tx = mk("span", "sg-rt");
+      tx.appendChild(mk("strong", "", s.n)); tx.appendChild(mk("small", "", s.bars + (s.bars === 1 ? " bar" : " bars")));
+      var hb = mk("button", "chip small", "Hear"), lb = mk("button", "chip small", "Learn");
+      hb.addEventListener("click", function () { sgListen(song, k); });
+      lb.addEventListener("click", function () { sgOpenSection(song, k); });
+      row.appendChild(tx); row.appendChild(hb); row.appendChild(lb);
+      body.appendChild(row);
+    });
+    body.appendChild(mk("h3", "sg-h", "3. Perform"));
+    body.appendChild(mk("p", "sg-p", "Play the whole song in time with the band. You are marked bar by bar. If a bar goes wrong, I play it for you and you try it slowly."));
+    if (song.tips && song.tips.length) {
+      body.appendChild(mk("h3", "sg-h", "Tips"));
+      var ul = mk("ul", "sg-tips");
+      song.tips.forEach(function (t) { ul.appendChild(mk("li", "", t)); });
+      body.appendChild(ul);
+    }
+    $id("sg-listen").textContent = SG.listening ? "Playing…" : "Listen";
+    $id("sg-listen").disabled = SG.listening;
+  }
+  function sgClose() {
+    SG.view = null;
+    $id("song-sheet").hidden = true;
+    if ($id("lesson-sheet").hidden && $id("tutor-sheet").hidden && $id("pg-sheet").hidden && $id("ear-sheet").hidden) document.body.classList.remove("sheet-open");
+    sgRenderList();
+  }
+  function songRefresh() { sgRenderList(); sgRender(); }
+
+  /* ---- Level exams: perform every piece of a level once, no fixes between pieces ---- */
+  var SGE = {};
+  try { SGE = JSON.parse(localStorage.getItem("yobeat-exams") || "{}") || {}; } catch (e) { SGE = {}; }
+  function sgExSave() { try { localStorage.setItem("yobeat-exams", JSON.stringify(SGE)); } catch (e) {} }
+  function sgExKey(inst, lv) { return inst + ":" + lv; }
+  function sgLevelSongs(inst, lv) { return SONGS.filter(function (s) { return s.inst === inst && s.lv === lv; }); }
+  function sgExamStart(inst, lv) {
+    var q = sgLevelSongs(inst, lv).map(function (s) { return s.id; });
+    if (!q.length) return;
+    SG.ex = { inst: inst, lv: lv, queue: q, i: 0, results: [], needEar: lv >= 9, needCmp: lv >= 10 };
+    sgOpenPerform(SG_BY[q[0]], true);
+  }
+  function sgExamFinish(ex) {
+    var songsOk = ex.results.every(function (r) { return r.ok; }) && ex.results.length === ex.queue.length, all = songsOk && (!ex.needEar || !!(ex.ear && ex.ear.pass)) && (!ex.needCmp || !!(ex.cmp && ex.cmp.pass));
+    var avg = ex.results.reduce(function (t, r) { return t + r.pct; }, 0) / Math.max(1, ex.results.length), key = sgExKey(ex.inst, ex.lv), old = SGE[key];
+    ex.done = { pass: all, avg: avg, songsOk: songsOk };
+    var rec = old || { pass: false, avg: 0, tries: 0 };
+    rec.tries++;
+    if (all && (!rec.pass || avg > rec.avg)) { rec.pass = true; rec.avg = avg; rec.date = new Date().toISOString().slice(0, 10); }
+    SGE[key] = rec; sgExSave();
+    if (all && !(old && old.pass)) acadXp(ex.lv >= 9 ? 150 : 100, "Level " + ex.lv + " exam passed");
+    if (typeof acadCheckDiplomas === "function") acadCheckDiplomas();
+    if (all && ex.lv < 8) { STU.lv[ex.inst] = Math.max(STU.lv[ex.inst] || 1, ex.lv + 1); stuSave(); lrnRefresh(); }
+  }
+  function sgOpenExamView(inst, lv) {
+    SG.view = { inst: inst, lv: lv };
+    $id("song-sheet").hidden = false;
+    document.body.classList.add("sheet-open");
+    sgRender();
+    $id("sg-body").scrollTop = 0;
+  }
+  function sgCert(inst, lv, pct, date) {
+    var c = document.createElement("canvas"), g, i, name = (STU.name || "").trim() || "Learner", lt = sgLvTitle(inst, lv);
+    c.width = 1200; c.height = 800; c.className = "sg-cert"; g = c.getContext("2d");
+    g.fillStyle = "#0B1411"; g.fillRect(0, 0, 1200, 800);
+    g.strokeStyle = "#DDB252"; g.lineWidth = 6; g.strokeRect(30, 30, 1140, 740); g.lineWidth = 2; g.strokeRect(48, 48, 1104, 704);
+    g.strokeStyle = "rgba(221,178,82,0.28)"; g.lineWidth = 2;
+    for (i = 0; i < 5; i++) { g.beginPath(); g.moveTo(110, 650 + i * 14); g.lineTo(1090, 650 + i * 14); g.stroke(); }
+    g.textAlign = "center"; g.fillStyle = "#DDB252"; g.font = "700 46px Fraunces, Georgia, serif"; g.fillText("YoBeat", 600, 128);
+    g.fillStyle = "#EFE8D6"; g.font = "400 30px Fraunces, Georgia, serif"; g.fillText(lv === 8 ? "Certificate of graduation" : "Certificate of achievement", 600, 184);
+    g.fillStyle = "#9DB0A6"; g.font = "400 24px Figtree, Arial, sans-serif"; g.fillText("This certifies that", 600, 262);
+    var fs = 76; g.font = "700 " + fs + "px Fraunces, Georgia, serif";
+    while (g.measureText(name).width > 900 && fs > 36) { fs -= 4; g.font = "700 " + fs + "px Fraunces, Georgia, serif"; }
+    g.fillStyle = "#FFFFFF"; g.fillText(name, 600, 360);
+    g.fillStyle = "#EFE8D6"; g.font = "400 32px Figtree, Arial, sans-serif";
+    g.fillText(lv === 8 ? "has completed all eight levels on the " + inst : "has passed the Level " + lv + " exam on the " + inst, 600, 448);
+    g.fillStyle = "#DDB252"; g.font = "italic 400 34px Fraunces, Georgia, serif"; g.fillText("“" + lt + "”", 600, 502);
+    g.fillStyle = "#9DB0A6"; g.font = "400 24px Figtree, Arial, sans-serif"; g.fillText("Average score " + Math.round(pct) + "%" + (date ? "  ·  " + date : ""), 600, 568);
+    g.font = "400 20px Figtree, Arial, sans-serif"; g.fillText("Certificate ID " + acadId(name, inst, "L" + lv, date || ""), 600, 724);
+    g.beginPath(); g.arc(1000, 540, 62, 0, 6.2832); g.fillStyle = "#DDB252"; g.fill();
+    g.fillStyle = "#0B1411"; g.font = "700 64px Fraunces, Georgia, serif"; g.fillText(String(lv), 1000, 562);
+    return c;
+  }
+  function sgSaveCert(c, lv) {
+    c.toBlob(function (b) {
+      if (!b) return;
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(b); a.download = "yobeat-level-" + lv + "-certificate.png";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    });
+  }
+  function sgRenderExam() {
+    var v = SG.view, body = $id("sg-body"), key = sgExKey(v.inst, v.lv), rec = SGE[key], songs = sgLevelSongs(v.inst, v.lv), pb = $id("sg-play"), ex = SG.ex && SG.ex.done && SG.ex.inst === v.inst && SG.ex.lv === v.lv ? SG.ex : null, thr = songs.length ? Math.round(sgPass(songs[0]) * 100) : 70;
+    $id("sg-meta").textContent = (v.inst === "piano" ? "Piano" : "Guitar") + " · Level " + v.lv + " · " + sgLvTitle(v.inst, v.lv);
+    $id("sg-title").textContent = "Level " + v.lv + " exam";
+    $id("sg-listen").hidden = true;
+    body.innerHTML = "";
+    function certBlock() {
+      var c = sgCert(v.inst, v.lv, rec.avg, rec.date), b = mk("button", "chip", "Save certificate image");
+      body.appendChild(c);
+      b.addEventListener("click", function () { sgSaveCert(c, v.lv); });
+      body.appendChild(b);
+      if (v.lv < 8) body.appendChild(mk("p", "sg-p", "Level " + (v.lv + 1) + " is now your current level on the Learn tab."));
+    }
+    if (ex) {
+      body.appendChild(mk("p", "sg-blurb", ex.done.pass ? "You passed. Well played." : ex.done.songsOk && ex.ear ? ex.done.songsOk && ex.ear && !ex.ear.pass ? "Your pieces passed, but the ear and skills check came up short. You need " + Math.round(ex.ear.need * 100) + "% on it. Train in the Ear and skills section, then retake." : ex.done.songsOk && ex.cmp ? "Your pieces and ear and skills check passed, but your song scored " + ex.cmp.score + " out of 10. You need " + ex.cmp.need + ". Practise Write a song, then retake." : "Not this time." : "Not this time. You need " + thr + "% on every piece. Practise the pieces that fell short, then retake it."));
+      ex.results.forEach(function (r) {
+        var row = mk("div", "sg-row"), tx = mk("span", "sg-rt");
+        tx.appendChild(mk("strong", "", SG_BY[r.id].title)); tx.appendChild(mk("small", "", r.pct + "%" + (r.ok ? " · passed" : " · below " + thr + "%")));
+        row.appendChild(tx); row.appendChild(mk("span", "sg-st", r.ok ? "✓" : "✗"));
+        body.appendChild(row);
+      });
+      if (ex.ear) { var er = mk("div", "sg-row"), et2 = mk("span", "sg-rt"); et2.appendChild(mk("strong", "", "Ear and skills check")); et2.appendChild(mk("small", "", Math.round(ex.ear.pct * 100) + "%" + (ex.ear.pass ? " \u00B7 passed" : " \u00B7 below " + Math.round(ex.ear.need * 100) + "%"))); er.appendChild(et2); er.appendChild(mk("span", "sg-st", ex.ear.pass ? "\u2713" : "\u2717")); body.appendChild(er); }
+      if (ex.cmp) { var cr = mk("div", "sg-row"), ct = mk("span", "sg-rt"); ct.appendChild(mk("strong", "", "Write a song")); ct.appendChild(mk("small", "", ex.cmp.score + " out of 10" + (ex.cmp.pass ? " \u00B7 passed" : " \u00B7 below " + ex.cmp.need))); cr.appendChild(ct); cr.appendChild(mk("span", "sg-st", ex.cmp.pass ? "\u2713" : "\u2717")); body.appendChild(cr); }
+      if (ex.done.pass && rec) certBlock();
+      pb.textContent = ex.done.pass ? "Done" : "Retake exam";
+      v.act = ex.done.pass ? sgClose : function () { SG.view = null; $id("song-sheet").hidden = true; sgExamStart(v.inst, v.lv); };
+    } else if (rec && rec.pass) {
+      body.appendChild(mk("p", "sg-blurb", "You passed this exam. Here is your certificate."));
+      certBlock();
+      pb.textContent = "Retake exam";
+      v.act = function () { SG.view = null; $id("song-sheet").hidden = true; sgExamStart(v.inst, v.lv); };
+    } else {
+      body.appendChild(mk("p", "sg-blurb", "Show what you can do. You will perform every piece of Level " + v.lv + " once, with the backing band, and earn a certificate." + (v.lv >= 9 ? " After the pieces there is a short ear and skills check: intervals, chords, progressions, playing a phrase back and transposing." + (v.lv >= 10 ? " Then you write and perform a song of your own." : "") : "")));
+      body.appendChild(mk("p", "sg-p", "You need " + thr + "% on every piece. There are no fixes between pieces and no retries until the end. If you do not pass, practise and retake it."));
+      songs.forEach(function (s) {
+        var row = mk("div", "sg-row"), tx = mk("span", "sg-rt");
+        tx.appendChild(mk("strong", "", s.title)); tx.appendChild(mk("small", "", s.bars + " bars" + (SGP[s.id] ? " · best " + sgPctFmt(s.id) : " · not played yet")));
+        row.appendChild(tx); row.appendChild(mk("span", "sg-st", starsText(sgSongStars(s.id))));
+        body.appendChild(row);
+      });
+      if (v.lv >= 9) body.appendChild(mk("p", "sg-p", "Ear and skills pass mark: " + (v.lv >= 10 ? "80" : "70") + "%." + (v.lv >= 10 ? " Level 10 also asks you to write and perform a short song of your own (7 out of 10)." : "") + " Practise any time in Ear and skills training on the Songs tab."));
+      body.appendChild(mk("p", "sg-p", "Tip: play each piece in practice first. Pieces you have already passed are the best ones to bet on."));
+      pb.textContent = "Start exam";
+      v.act = function () { SG.view = null; $id("song-sheet").hidden = true; sgExamStart(v.inst, v.lv); };
+    }
+  }
+  function buildSongs() {
+    var ic = $id("sg-inst");
+    [["piano", "Piano"], ["guitar", "Guitar"]].forEach(function (x) {
+      var c = mk("button", "chip", x[1]); c.setAttribute("data-i", x[0]); c.setAttribute("aria-pressed", "false");
+      c.addEventListener("click", function () { SG.inst = x[0]; sgRenderList(); });
+      ic.appendChild(c);
+    });
+    $id("sg-close").addEventListener("click", sgClose);
+    $id("sg-listen").addEventListener("click", function () { if (SG.cur) sgListen(SG_BY[SG.cur]); });
+    $id("sg-play").addEventListener("click", function () { if (SG.view) { if (SG.view.act) SG.view.act(); } else if (SG.cur) sgOpenPerform(SG_BY[SG.cur]); });
+    sgRenderList();
+  }
+
+/* ==== 275-ear.js ==== */
+  /* ---------- Ear training: intervals, chords, progressions and play-it-back ---------- */
+  var EAR_INT = { 1: "Minor 2nd", 2: "Major 2nd", 3: "Minor 3rd", 4: "Major 3rd", 5: "Perfect 4th", 6: "Tritone", 7: "Perfect 5th", 8: "Minor 6th", 9: "Major 6th", 10: "Minor 7th", 11: "Major 7th", 12: "Octave" };
+  var EAR_CQ = { "": "Major", m: "Minor", dim: "Diminished", aug: "Augmented", sus4: "Sus4", "7": "Dominant 7", maj7: "Major 7", m7: "Minor 7" };
+  var EAR_PROG = [
+    { n: "I–IV–V–I", c: ["C", "F", "G", "C"] },
+    { n: "I–V–vi–IV", c: ["C", "G", "Am", "F"] },
+    { n: "vi–IV–I–V", c: ["Am", "F", "C", "G"] },
+    { n: "I–vi–IV–V", c: ["C", "Am", "F", "G"] },
+    { n: "ii–V–I–vi", c: ["Dm7", "G7", "Cmaj7", "Am7"] },
+    { n: "I–♭VII–IV–I", c: ["C", "Bb", "F", "C"] },
+    { n: "I–iii–IV–V", c: ["C", "Em", "F", "G"] },
+    { n: "I–IV–iv–I", c: ["C", "F", "Fm", "C"] }
+  ];
+  var EAR_CFG = {
+    basic: { title: "Ear basics", int: 2, chord: 2, prog: 2, echo: 2, pass: 0.6, ints: [3, 4, 5, 7, 12], chords: ["", "m"], progs: [0, 1], desc: "Hear whether two notes are close or far, whether a chord sounds bright or sad, and play a short phrase back." },
+    p1: { title: "Pro I ear and skills", int: 3, chord: 3, prog: 2, echo: 3, tr: 2, pass: 0.7, ints: [2, 3, 4, 5, 7, 9, 10, 12], chords: ["", "m", "dim", "7", "maj7"], progs: [0, 1, 2, 3], desc: "Intervals, seventh chords, common progressions, a five-note phrase to play back, and two transposition tasks." },
+    p2: { title: "Pro II ear and skills", int: 3, chord: 3, prog: 3, echo: 3, tr: 3, pass: 0.8, ints: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], chords: ["", "m", "dim", "aug", "sus4", "7", "maj7", "m7"], progs: [1, 4, 5, 6, 7, 2], desc: "Every interval, every chord colour, jazz and borrowed-chord progressions, a seven-note chromatic phrase, and three transposition tasks in harder keys." }
+  };
+  var EAR_ECHO = {
+    basic: { piano: ["C4", "D4", "E4", "F4", "G4"], guitar: ["2.0", "2.1", "2.3", "1.0", "1.1", "1.3"], len: 4 },
+    p1: { piano: ["C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5"], guitar: ["2.0", "2.1", "2.3", "1.0", "1.1", "1.3", "1.5", "1.7", "3.0", "3.2"], len: 5 },
+    p2: { piano: ["C4", "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4", "G#4", "A4", "A#4", "B4", "C5"], guitar: ["2.0", "2.1", "2.3", "1.0", "1.1", "1.3", "1.5", "1.7", "3.0", "3.2", "2.2", "1.2", "3.1"], len: 7 }
+  };
+  var EAR_REC = {}, EAR = null;
+  try { EAR_REC = JSON.parse(localStorage.getItem("yobeat-ear") || "{}") || {}; } catch (e) { EAR_REC = {}; }
+  function earSave() { try { localStorage.setItem("yobeat-ear", JSON.stringify(EAR_REC)); } catch (e) {} }
+  function earRnd(n) { return Math.floor(Math.random() * n); }
+  function earShuffle(a) { var r = a.slice(), i, j, t; for (i = r.length - 1; i > 0; i--) { j = earRnd(i + 1); t = r[i]; r[i] = r[j]; r[j] = t; } return r; }
+  function earPick(pool, correct, n) {
+    var others = earShuffle(pool.filter(function (x) { return x !== correct; })).slice(0, Math.max(0, n - 1));
+    return earShuffle(others.concat([correct]));
+  }
+  function earChordNotes(name) { return sgVoice(name) || []; }
+  function earPlayChord(name, t, len) { earChordNotes(name).forEach(function (m, i) { playMidi(m, t + i * 0.02, len, 0.7); }); }
+  function earTranspose(name, s) {
+    var m = /^([A-G][#b]?)(.*)$/.exec(name);
+    return T_NAMES[(tPc(m[1]) + s) % 12] + m[2];
+  }
+  function earMakeInt(cfg) {
+    var st = cfg.ints[earRnd(cfg.ints.length)], root = 55 + earRnd(13), opts = earPick(cfg.ints, st, 4);
+    return {
+      type: "int", prompt: "How far apart are these two notes?", ans: String(st),
+      opts: opts.map(function (x) { return { id: String(x), text: EAR_INT[x] }; }),
+      play: function () { initAudio(); var t = ctx.currentTime + 0.1; playMidi(root, t, 0.9, 0.8); playMidi(root + st, t + 0.8, 1.2, 0.8); },
+      why: "That was a " + EAR_INT[st] + ", " + st + (st === 1 ? " semitone." : " semitones.")
+    };
+  }
+  function earMakeChord(cfg) {
+    var q = cfg.chords[earRnd(cfg.chords.length)], root = NOTE_NAMES[earRnd(12)], nm = root + q, opts = earPick(cfg.chords, q, 4);
+    return {
+      type: "chord", prompt: "What kind of chord is this?", ans: q,
+      opts: opts.map(function (x) { return { id: x, text: EAR_CQ[x] }; }),
+      play: function () { initAudio(); var t = ctx.currentTime + 0.1; earPlayChord(nm, t, 1.6); earChordNotes(nm).forEach(function (m, i) { playMidi(m, t + 1.9 + i * 0.35, 0.5, 0.7); }); },
+      why: "That was " + nm + ", a " + EAR_CQ[q].toLowerCase() + " chord. Listen for how it sits: bright, sad, tense or open."
+    };
+  }
+  function earMakeProg(cfg) {
+    var pi = cfg.progs[earRnd(cfg.progs.length)], sh = earRnd(12), pr = EAR_PROG[pi], opts = earPick(cfg.progs, pi, 4);
+    return {
+      type: "prog", prompt: "Which chord progression is this?", ans: String(pi),
+      opts: opts.map(function (x) { return { id: String(x), text: EAR_PROG[x].n }; }),
+      play: function () { initAudio(); var t = ctx.currentTime + 0.1; pr.c.forEach(function (c, i) { earPlayChord(earTranspose(c, sh), t + i * 1.15, 1.2); }); },
+      why: "That was " + pr.n + " in " + T_NAMES[sh] + ": " + pr.c.map(function (c) { return earTranspose(c, sh); }).join(", ") + "."
+    };
+  }
+  function earMakeEcho(inst, key) {
+    var cfg = EAR_ECHO[key], pool = cfg[inst], seq = [], i, pick, ev = [];
+    for (i = 0; i < cfg.len; i++) {
+      do { pick = pool[earRnd(pool.length)]; } while (i > 0 && pick === seq[i - 1]);
+      seq.push(pick);
+    }
+    seq.forEach(function (tok, k) {
+      if (inst === "piano") ev.push({ b: k, d: 1, kind: "n", key: tMidi(tok), label: "" });
+      else { var q = tok.split("."); ev.push({ b: k, d: 1, kind: "f", key: (6 - Number(q[0])) + "-" + q[1], label: "" }); }
+    });
+    return { type: "echo", ev: ev };
+  }
+  var EAR_TRKEYS = { p1: ["G", "D", "F", "A"], p2: ["G", "D", "F", "A", "E", "Bb", "Eb", "Ab"] };
+  var EAR_TRPROG = [["C", "F", "G", "C"], ["C", "G", "Am", "F"], ["C", "Am", "F", "G"], ["C", "F", "C", "G"]];
+  function earMakeTr(inst, key) {
+    var keys = EAR_TRKEYS[key].slice(), tk, sh, prompt, why, ev = [], degs = [0, 2, 4, 5, 7, 9, 11, 12], k;
+    if (inst === "piano") {
+      tk = keys[earRnd(keys.length)]; sh = tPc(tk);
+      var base = sh <= 6 ? 60 + sh : 48 + sh, ph = [0], names = [], outn = [];
+      while (ph.length < 5) { var d = earRnd(8); if (d !== ph[ph.length - 1]) ph.push(d); }
+      ph[ph.length - 1] = 0;
+      ph.forEach(function (d, i) { ev.push({ b: i, d: 1, kind: "n", key: base + degs[d], label: "" }); names.push(T_NAMES[degs[d] % 12]); outn.push(T_NAMES[(base + degs[d]) % 12]); });
+      prompt = "Original in C: " + names.join(" ") + ". Play it in " + tk + ".";
+      why = "In " + tk + " the notes were " + outn.join(" ") + ".";
+    } else {
+      var pr = EAR_TRPROG[earRnd(EAR_TRPROG.length)], ok = keys.filter(function (kk) { return pr.every(function (c) { return !!G_LIB[earTranspose(c, tPc(kk))]; }); });
+      if (!ok.length) { ok = ["G"]; pr = EAR_TRPROG[0]; }
+      tk = ok[earRnd(ok.length)]; sh = tPc(tk);
+      var tc = pr.map(function (c) { return earTranspose(c, sh); });
+      tc.forEach(function (c, i) { ev.push({ b: i * 2, d: 2, kind: "c", key: c, label: c }); });
+      prompt = "Original in C: " + pr.join(" ") + ". Play it in " + tk + ".";
+      why = "In " + tk + " the chords were " + tc.join(" ") + ".";
+    }
+    return { type: "tr", ev: ev, prompt: prompt, why: why };
+  }
+  function earBuild(inst, key) {
+    var cfg = EAR_CFG[key], qs = [], i;
+    for (i = 0; i < cfg.int; i++) qs.push(earMakeInt(cfg));
+    for (i = 0; i < cfg.chord; i++) qs.push(earMakeChord(cfg));
+    for (i = 0; i < cfg.prog; i++) qs.push(earMakeProg(cfg));
+    qs = earShuffle(qs);
+    for (i = 0; i < cfg.echo; i++) qs.push(earMakeEcho(inst, key));
+    for (i = 0; i < (cfg.tr || 0); i++) qs.push(earMakeTr(inst, key));
+    return qs;
+  }
+  function earStart(inst, key, mode, cb) {
+    var qs = earBuild(inst, key);
+    EAR = { inst: inst, key: key, cfg: EAR_CFG[key], mode: mode, cb: cb || null, qs: qs, i: -1, ans: [], scores: [], phase: "intro", prevMode: LS.mode };
+    $id("ear-sheet").hidden = false;
+    document.body.classList.add("sheet-open");
+    earRender();
+  }
+  function earClose() {
+    $id("ear-sheet").hidden = true;
+    if (EAR && EAR.phase !== "result" && EAR.phase !== "done") EAR.phase = "closed";
+    if (typeof CMP !== "undefined" && CMP && CMP.phase !== "result" && CMP.phase !== "done") CMP.phase = "closed";
+    if ($id("lesson-sheet").hidden && $id("tutor-sheet").hidden && $id("pg-sheet").hidden && $id("song-sheet").hidden) document.body.classList.remove("sheet-open");
+    if (typeof sgRenderList === "function") sgRenderList();
+  }
+  function earBar(body) {
+    var bar = mk("div", "ear-prog");
+    EAR.qs.forEach(function (q, k) {
+      var s = EAR.scores[k], i = mk("i", s === undefined ? (k === EAR.i ? "on" : "") : (EAR.mode === "practice" && s < 1 ? "bad" : "on"));
+      bar.appendChild(i);
+    });
+    body.appendChild(bar);
+  }
+  function earRender() {
+    if (EAR.phase === "q" && EAR.i >= EAR.qs.length) { earFinish(); return; }
+    var body = $id("ear-body"), q = EAR.qs[EAR.i], cfg = EAR.cfg, nMC = cfg.int + cfg.chord + cfg.prog, exam = EAR.mode === "exam";
+    $id("ear-meta").textContent = (EAR.inst === "piano" ? "Piano" : "Guitar") + " · " + (exam ? "Exam" : "Practice");
+    $id("ear-title").textContent = cfg.title;
+    body.innerHTML = "";
+    if (EAR.phase === "intro") {
+      body.appendChild(mk("p", "sg-blurb", cfg.desc));
+      body.appendChild(mk("p", "sg-p", nMC + " listening questions, then " + cfg.echo + " phrases to play back" + (cfg.tr ? " and " + cfg.tr + " transposition tasks" : "") + " on your on-screen " + EAR.inst + ". Pass mark " + Math.round(cfg.pass * 100) + "%. " + (exam ? "Answers are shown at the end." : "You see the answer after each question.")));
+      body.appendChild(mk("p", "sg-p", "Put your headphones on or turn the volume up. You can replay each sound as often as you like. Phrases get 3 replays."));
+      var go = mk("button", "cta big", "Start");
+      go.addEventListener("click", function () { EAR.i = 0; EAR.phase = "q"; earRender(); });
+      body.appendChild(go);
+      return;
+    }
+    if (EAR.phase === "result") { earResult(body); return; }
+    earBar(body);
+    if (q.type === "tr") {
+      body.appendChild(mk("h3", "ear-q", "Transpose it"));
+      body.appendChild(mk("p", "sg-p", "Move a short " + (EAR.inst === "piano" ? "tune" : "progression") + " to a new key without hearing it. Every note or chord shifts by the same distance. " + q.prompt));
+      var tb = mk("button", "cta big", "Start");
+      tb.addEventListener("click", function () { earEcho(); });
+      body.appendChild(tb);
+      return;
+    }
+    if (q.type === "echo") {
+      body.appendChild(mk("h3", "ear-q", "Play it back"));
+      body.appendChild(mk("p", "sg-p", "You will hear a short phrase of " + q.ev.length + " notes. Then play the same notes in order on the " + EAR.inst + ". Wrong taps cost points."));
+      var gb = mk("button", "cta big", EAR.phase === "echo" ? "Try this phrase again" : "Hear it and play");
+      gb.addEventListener("click", function () { earEcho(); });
+      body.appendChild(gb);
+      return;
+    }
+    body.appendChild(mk("h3", "ear-q", "Question " + (EAR.i + 1) + " of " + EAR.qs.length));
+    body.appendChild(mk("p", "sg-p", q.prompt));
+    var pl = mk("button", "chip ear-play", "▶ Play the sound");
+    pl.addEventListener("click", function () { q.play(); });
+    body.appendChild(pl);
+    var og = mk("div", "ear-opts"), fb = mk("p", "ear-fb"), nx = mk("button", "cta big", EAR.i + 1 < EAR.qs.length ? "Next" : "Continue");
+    nx.hidden = true;
+    q.opts.forEach(function (o) {
+      var b = mk("button", "ear-opt", o.text);
+      b.addEventListener("click", function () {
+        var ok = o.id === q.ans;
+        EAR.scores[EAR.i] = ok ? 1 : 0; EAR.ans[EAR.i] = o.id;
+        if (exam) { EAR.i++; EAR.phase = "q"; earRender(); return; }
+        Array.prototype.forEach.call(og.children, function (c, k) { c.disabled = true; if (q.opts[k].id === q.ans) c.classList.add("ok"); else if (c === b) c.classList.add("no"); });
+        fb.textContent = (ok ? "Correct. " : "Not quite. ") + q.why;
+        nx.hidden = false;
+      });
+      og.appendChild(b);
+    });
+    body.appendChild(og); body.appendChild(fb); body.appendChild(nx);
+    nx.addEventListener("click", function () { EAR.i++; earRender(); });
+    setTimeout(function () { if (!$id("ear-sheet").hidden && EAR.qs[EAR.i] === q && EAR.scores[EAR.i] === undefined) q.play(); }, 350);
+  }
+  function earEcho() {
+    var q = EAR.qs[EAR.i];
+    EAR.phase = "echo";
+    EAR.prevMode = LS.mode;
+    $id("ear-sheet").hidden = true;
+    if ($id("song-sheet").hidden && $id("lesson-sheet").hidden && $id("tutor-sheet").hidden && $id("pg-sheet").hidden) document.body.classList.remove("sheet-open");
+    lsOpen({ id: "ear:echo", inst: EAR.inst, name: q.type === "tr" ? "Transpose it" : "Play it back", level: "Ear test", bpm: 72, ev: q.ev, ear: true, noHear: q.type === "tr", prompt: q.type === "tr" ? q.prompt : "" });
+  }
+  function earAfter(l) {
+    var n = l.ev.length, sc = Math.max(0, 1 - LS.wrong / n), out = { mark: true };
+    if (!EAR) return null;
+    EAR.scores[EAR.i] = sc; EAR.phase = "between";
+    out.stars = sc >= 0.9 ? 3 : sc >= 0.6 ? 2 : sc >= 0.3 ? 1 : 0;
+    var tq = EAR.qs[EAR.i].type === "tr";
+    out.title = LS.wrong === 0 ? (tq ? "Transposed cleanly" : "Perfect recall") : sc >= 0.6 ? "Nicely done" : "Keep listening";
+    out.detail = LS.wrong === 0 ? "You played it all without a wrong tap." : LS.wrong + " wrong " + (LS.wrong === 1 ? "tap" : "taps") + " on a " + n + "-note phrase.";
+    out.coach = EAR.mode === "exam" ? "" : "Try humming the phrase before you reach for the keys. It helps you hear the shape.";
+    out.next = earAdvance;
+    out.nextLabel = EAR.i + 1 < EAR.qs.length ? "Next phrase" : "See result";
+    lsEl.retry.hidden = EAR.mode === "exam";
+    return out;
+  }
+  function earAdvance() {
+    if (!EAR || EAR.phase !== "between") return;
+    EAR.i++; EAR.phase = "q";
+    $id("ear-sheet").hidden = false; document.body.classList.add("sheet-open");
+    earRender();
+  }
+  /* Called when the stage closes: if someone left a phrase half way, bring the sheet back. */
+  function earBack() {
+    if (LS.lesson && LS.lesson.ear) { LS.mode = EAR && EAR.prevMode ? EAR.prevMode : LS.mode; }
+    if (EAR && EAR.phase === "between") { earAdvance(); return; }
+    if (EAR && EAR.phase === "echo") {
+      EAR.phase = "q";
+      $id("ear-sheet").hidden = false; document.body.classList.add("sheet-open");
+      earRender();
+    }
+  }
+  function earFinish() {
+    var cfg = EAR.cfg, total = EAR.qs.length, sum = 0, k, byType = {}, pct, pass;
+    for (k = 0; k < total; k++) { sum += EAR.scores[k] || 0; var t = EAR.qs[k].type; byType[t] = byType[t] || { s: 0, n: 0 }; byType[t].s += EAR.scores[k] || 0; byType[t].n++; }
+    pct = sum / total; pass = pct >= cfg.pass;
+    EAR.res = { pct: pct, pass: pass, need: cfg.pass, byType: byType };
+    var rk = EAR.inst + ":" + EAR.key, rec = EAR_REC[rk] || { best: 0, tries: 0 };
+    var wasOk = rec.best >= cfg.pass; rec.tries++; rec.best = Math.max(rec.best, pct); if (pass && !wasOk && EAR.mode === "practice") acadXp(40, cfg.title + " passed"); rec.date = new Date().toISOString().slice(0, 10); EAR_REC[rk] = rec; earSave();
+    EAR.phase = "result"; earRender();
+  }
+  function earResult(body) {
+    var r = EAR.res, names = { int: "Intervals", chord: "Chords", prog: "Progressions", echo: "Play it back", tr: "Transposing" }, cb = EAR.cb;
+    body.appendChild(mk("p", "sg-blurb", (r.pass ? "Passed with " : "Not yet: ") + Math.floor(r.pct * 100) + "%. Pass mark " + Math.round(r.need * 100) + "%."));
+    ["int", "chord", "prog", "echo", "tr"].forEach(function (t) {
+      var b = r.byType[t]; if (!b) return;
+      var row = mk("div", "sg-row"), tx = mk("span", "sg-rt");
+      tx.appendChild(mk("strong", "", names[t])); tx.appendChild(mk("small", "", Math.round(b.s * 10) / 10 + " of " + b.n));
+      row.appendChild(tx); row.appendChild(mk("span", "sg-st", b.s / b.n >= r.need ? "✓" : "✗"));
+      body.appendChild(row);
+    });
+    if (EAR.mode === "exam") {
+      /* Show what each answer should have been, so the exam still teaches. */
+      var weak = EAR.qs.filter(function (q, k) { return q.type !== "echo" && (EAR.scores[k] || 0) < 1; });
+      if (weak.length) { body.appendChild(mk("h3", "sg-h", "What you missed")); weak.forEach(function (q) { body.appendChild(mk("p", "sg-p", q.why)); }); }
+      var go = mk("button", "cta big", "Continue");
+      go.addEventListener("click", function () { $id("ear-sheet").hidden = true; EAR.phase = "done"; if (cb) cb({ pct: r.pct, pass: r.pass, need: r.need }); });
+      body.appendChild(go);
+    } else {
+      var again = mk("button", "cta big", "Train again"), done = mk("button", "chip", "Close");
+      again.addEventListener("click", function () { earStart(EAR.inst, EAR.key, "practice"); });
+      done.addEventListener("click", earClose);
+      body.appendChild(again); body.appendChild(done);
+    }
+  }
+  function earRenderCards(list, inst) {
+    list.appendChild(mk("h3", "sg-lv", "Ear and skills training"));
+    [["basic", "Hear intervals, chords and a short phrase"], ["p1", "Used in the Level 9 exam"], ["p2", "Used in the Level 10 exam"]].forEach(function (x) {
+      var c = EAR_CFG[x[0]], rec = EAR_REC[inst + ":" + x[0]], b = mk("button", "skill"), ic = mk("span", "sico" + (rec && rec.best >= c.pass ? " done" : ""), rec && rec.best >= c.pass ? "✓" : "♫"), tx = mk("span", "stx");
+      tx.appendChild(mk("strong", "", c.title));
+      tx.appendChild(mk("small", "", x[1] + (rec ? " · best " + Math.floor(rec.best * 100) + "%" : "")));
+      b.appendChild(ic); b.appendChild(tx);
+      b.addEventListener("click", function () { earStart(inst, x[0], "practice"); });
+      list.appendChild(b);
+    });
+    if (typeof cmpRenderCard === "function") cmpRenderCard(list, inst);
+  }
+  function buildEar() { $id("ear-close").addEventListener("click", earClose); }
+
+/* ==== 277-compose.js ==== */
+  /* ---------- Write a song: choose chords, write a tune, perform it, get graded on a rubric ---------- */
+  var CMP_KEYS = [{ n: "C", t: 60 }, { n: "G", t: 55 }, { n: "D", t: 62 }, { n: "F", t: 53 }, { n: "A", t: 57 }];
+  var CMP_DEG = [0, 2, 4, 5, 7, 9, 11, 12], CMP_QUAL = ["", "m", "m", "", "", "m"], CMP_ROMAN = ["I", "ii", "iii", "IV", "V", "vi"];
+  var CMP_PASS = 7, CMP = null, CMP_REC = {};
+  try { CMP_REC = JSON.parse(localStorage.getItem("yobeat-compose") || "{}") || {}; } catch (e) { CMP_REC = {}; }
+  function cmpSave() { try { localStorage.setItem("yobeat-compose", JSON.stringify(CMP_REC)); } catch (e) {} }
+  function cmpKeyInfo(k) {
+    var pc = tPc(k.n), ch = [0, 2, 4, 5, 7, 9].map(function (o, i) { return T_NAMES[(pc + o) % 12] + CMP_QUAL[i]; });
+    return { pc: pc, chords: ch, bad: [T_NAMES[(pc + 1) % 12], T_NAMES[(pc + 6) % 12]] };
+  }
+  function cmpNoteName(m) { return T_NAMES[m % 12]; }
+  /* Find a spot on the guitar for a pitch: lowest fret on the D, G, B or high e string. */
+  function cmpFret(m) {
+    var best = null, i, f;
+    for (i = 2; i <= 5; i++) { f = m - G_LOW[i]; if (f >= 0 && f <= 10 && (!best || f < best.f)) best = { s: i, f: f }; }
+    return best;
+  }
+  function cmpEvents() {
+    var ev = [];
+    CMP.mel.forEach(function (d, i) {
+      var m = CMP.key.t + CMP_DEG[d];
+      if (CMP.inst === "piano") ev.push({ b: i, d: 1, kind: "n", key: m, label: cmpNoteName(m) });
+      else { var p = cmpFret(m) || { s: 5, f: 0 }; ev.push({ b: i, d: 1, kind: "f", key: p.s + "-" + p.f, label: cmpNoteName(m) }); }
+    });
+    return ev;
+  }
+  function cmpHear(withChords) {
+    initAudio();
+    var t = ctx.currentTime + 0.15, spb = 60 / 80;
+    if (withChords) CMP.chords.forEach(function (c, i) { sgVoice(c).forEach(function (m, k) { playMidi(m - 12 * (m > 62 ? 1 : 0), t + i * 2 * spb + k * 0.02, 2 * spb * 0.95, 0.5); }); });
+    CMP.mel.forEach(function (d, i) { playMidi(CMP.key.t + 12 + CMP_DEG[d], t + i * spb, spb * 0.9, 0.8); });
+  }
+  function cmpStart(inst, mode, cb) {
+    CMP = { inst: inst, mode: mode, cb: cb || null, phase: "intro", key: null, info: null, chords: [], mel: [], slot: 0, perf: null };
+    $id("ear-sheet").hidden = false;
+    document.body.classList.add("sheet-open");
+    cmpRender();
+  }
+  function cmpRender() {
+    var body = $id("ear-body"), ph = CMP.phase, exam = CMP.mode === "exam";
+    $id("ear-meta").textContent = (CMP.inst === "piano" ? "Piano" : "Guitar") + " · " + (exam ? "Exam" : "Practice");
+    $id("ear-title").textContent = "Write a song";
+    body.innerHTML = "";
+    if (ph === "intro") {
+      body.appendChild(mk("p", "sg-blurb", "Make a short song of your own in four steps: pick a key, choose four chords, write an eight-note tune, then perform it on the on-screen " + CMP.inst + "."));
+      body.appendChild(mk("p", "sg-p", "You are graded out of 10 on harmony (does the chord story make sense?), melody (does the tune sit on the chords and finish properly?) and performance. Pass mark " + CMP_PASS + "."));
+      var go = mk("button", "cta big", "Start"); go.addEventListener("click", function () { CMP.phase = "key"; cmpRender(); }); body.appendChild(go);
+    } else if (ph === "key") {
+      body.appendChild(mk("h3", "ear-q", "1. Choose a key"));
+      body.appendChild(mk("p", "sg-p", "The key is your home base. Everything you write will sound best when it belongs to it."));
+      var og = mk("div", "ear-opts");
+      CMP_KEYS.forEach(function (k) { var b = mk("button", "ear-opt", k.n + " major"); b.addEventListener("click", function () { CMP.key = k; CMP.info = cmpKeyInfo(k); CMP.phase = "chords"; cmpRender(); }); og.appendChild(b); });
+      body.appendChild(og);
+    } else if (ph === "chords") {
+      var info = CMP.info, pal = earShuffle(info.chords.concat(info.bad));
+      body.appendChild(mk("h3", "ear-q", "2. Choose four chords in " + CMP.key.n));
+      body.appendChild(mk("p", "sg-p", "Start on your home chord " + info.chords[0] + ". Use a chord that moves the song along (" + info.chords[3] + " or " + info.chords[4] + "), and land on " + info.chords[0] + " or " + info.chords[4] + ". Two of the buttons below do not belong to this key."));
+      var row = mk("div", "sg-p", CMP.chords.length ? "Your chords: " + CMP.chords.join("  →  ") : "Your chords: none yet");
+      body.appendChild(row);
+      var pg = mk("div", "ear-opts"), nx = mk("button", "cta big", "Next: write the tune"), hr = mk("button", "chip", "Hear my chords"), un = mk("button", "chip", "Undo");
+      pal.forEach(function (c) {
+        var b = mk("button", "ear-opt", c);
+        b.addEventListener("click", function () { if (CMP.chords.length < 4) { CMP.chords.push(c); cmpRender(); } });
+        pg.appendChild(b);
+      });
+      nx.hidden = CMP.chords.length < 4;
+      nx.addEventListener("click", function () { CMP.phase = "melody"; CMP.slot = 0; CMP.mel = []; cmpRender(); });
+      hr.addEventListener("click", function () { initAudio(); var t = ctx.currentTime + 0.1; CMP.chords.forEach(function (c, i) { sgVoice(c).forEach(function (m, k) { playMidi(m, t + i * 1.2 + k * 0.02, 1.1, 0.7); }); }); });
+      un.addEventListener("click", function () { CMP.chords.pop(); cmpRender(); });
+      body.appendChild(pg); body.appendChild(hr); body.appendChild(un); body.appendChild(nx);
+    } else if (ph === "melody") {
+      var inf = CMP.info;
+      body.appendChild(mk("h3", "ear-q", "3. Write an eight-note tune"));
+      body.appendChild(mk("p", "sg-p", "Each chord gets two notes. Make the first note of every pair a note from that chord, step around from there, and finish on " + CMP.key.n + "."));
+      var sl = mk("div", "ear-opts");
+      for (var i = 0; i < 8; i++) {
+        (function (i) {
+          var d = CMP.mel[i], lab = (i % 2 === 0 ? CMP.chords[i / 2] + ": " : "") + (d === undefined ? "–" : cmpNoteName(CMP.key.t + CMP_DEG[d])), b = mk("button", "ear-opt", lab);
+          if (i === CMP.slot) b.classList.add("ok");
+          b.addEventListener("click", function () { CMP.slot = i; cmpRender(); });
+          sl.appendChild(b);
+        })(i);
+      }
+      body.appendChild(sl);
+      body.appendChild(mk("p", "sg-p", "Pick the note for slot " + (CMP.slot + 1) + ":"));
+      var np = mk("div", "ear-opts");
+      CMP_DEG.forEach(function (o, d) {
+        var b = mk("button", "ear-opt", cmpNoteName(CMP.key.t + o) + (d === 7 ? " (high)" : ""));
+        b.addEventListener("click", function () { CMP.mel[CMP.slot] = d; if (CMP.slot < 7) CMP.slot++; cmpRender(); });
+        np.appendChild(b);
+      });
+      body.appendChild(np);
+      var full = true; for (var k2 = 0; k2 < 8; k2++) if (CMP.mel[k2] === undefined) full = false;
+      var hh = mk("button", "chip", "Hear my song"), nn = mk("button", "cta big", "Next: perform it");
+      hh.addEventListener("click", function () { cmpHear(true); });
+      nn.hidden = !full; nn.addEventListener("click", function () { CMP.phase = "play"; cmpRender(); });
+      body.appendChild(hh); body.appendChild(nn);
+      void inf;
+    } else if (ph === "play") {
+      body.appendChild(mk("h3", "ear-q", "4. Perform your song"));
+      body.appendChild(mk("p", "sg-p", "Chords: " + CMP.chords.join(", ") + ". Play your eight notes in order on the " + CMP.inst + ". Wrong taps cost points. You can press Hear it to listen to your tune first."));
+      var pf = mk("button", "cta big", CMP.perf === null ? "Perform" : "Perform again");
+      pf.addEventListener("click", function () { cmpPerform(); });
+      body.appendChild(pf);
+    } else if (ph === "result") cmpResult(body);
+  }
+  function cmpPerform() {
+    var e = $id("ear-sheet");
+    CMP.phase = "run";
+    e.hidden = true;
+    if ($id("song-sheet").hidden && $id("lesson-sheet").hidden && $id("tutor-sheet").hidden && $id("pg-sheet").hidden) document.body.classList.remove("sheet-open");
+    lsOpen({ id: "cmp:perform", inst: CMP.inst, name: "Your song in " + CMP.key.n, level: "Write a song", bpm: 80, ev: cmpEvents(), cmp: true });
+  }
+  function cmpAfter(l) {
+    var n = l.ev.length, sc = Math.max(0, 1 - LS.wrong / n), out = { mark: true };
+    if (!CMP) return null;
+    CMP.perf = sc; CMP.phase = "between";
+    out.stars = sc >= 0.9 ? 3 : sc >= 0.6 ? 2 : 1;
+    out.title = LS.wrong === 0 ? "Clean performance" : "Performed";
+    out.detail = LS.wrong === 0 ? "No wrong taps." : LS.wrong + " wrong " + (LS.wrong === 1 ? "tap." : "taps.");
+    out.coach = "";
+    out.next = cmpAdvance; out.nextLabel = "See your grade";
+    lsEl.retry.hidden = CMP.mode === "exam";
+    return out;
+  }
+  function cmpAdvance() {
+    if (!CMP || CMP.phase !== "between") return;
+    CMP.phase = "result";
+    $id("ear-sheet").hidden = false; document.body.classList.add("sheet-open");
+    cmpGrade(); cmpRender();
+  }
+  function cmpBack() {
+    if (!CMP) return;
+    if (CMP.phase === "between") { cmpAdvance(); return; }
+    if (CMP.phase === "run") { CMP.phase = "play"; $id("ear-sheet").hidden = false; document.body.classList.add("sheet-open"); cmpRender(); }
+  }
+  function cmpGrade() {
+    var info = CMP.info, ch = CMP.chords, rub = [], pts = 0, i;
+    function add(ok, pt, good, bad) { rub.push({ ok: ok, pt: pt, got: ok ? pt : 0, txt: ok ? good : bad }); if (ok) pts += pt; }
+    add(ch[0] === info.chords[0], 1, "You started on your home chord.", "Start on " + info.chords[0] + ", the home chord of " + CMP.key.n + ".");
+    add(ch.every(function (c) { return info.chords.indexOf(c) >= 0; }), 1, "Every chord belongs to the key.", "A chord from outside the key sneaked in. It will clash with your tune.");
+    add(ch.indexOf(info.chords[3]) >= 0 || ch.indexOf(info.chords[4]) >= 0, 1, "You used a chord that moves the song (IV or V).", "Use " + info.chords[3] + " or " + info.chords[4] + " to create movement.");
+    add(ch[3] === info.chords[0] || ch[3] === info.chords[4], 1, "You ended on a chord that feels like an ending or a question.", "End on " + info.chords[0] + " (finished) or " + info.chords[4] + " (still asking).");
+    var okTones = 0;
+    for (i = 0; i < 4; i++) { var cc = tChord(ch[i]), pc = (CMP.key.t + CMP_DEG[CMP.mel[i * 2]]) % 12; if (cc && cc.pcs.indexOf(pc) >= 0) okTones++; }
+    pts += okTones * 0.5; rub.push({ ok: okTones === 4, pt: 2, got: okTones * 0.5, txt: okTones === 4 ? "The tune lands on a chord note at the start of every chord." : okTones + " of 4 chord starts were chord notes. Start each pair on a note from the chord underneath." });
+    add(CMP.mel[7] === 0 || CMP.mel[7] === 7, 1, "Your tune finishes on the home note.", "Finish on " + CMP.key.n + " so the tune feels complete.");
+    var leapOk = true, uniq = {}; for (i = 0; i < 8; i++) { uniq[CMP.mel[i]] = 1; if (i && Math.abs(CMP_DEG[CMP.mel[i]] - CMP_DEG[CMP.mel[i - 1]]) > 7) leapOk = false; }
+    add(leapOk, 0.5, "No wild jumps: it is singable.", "A jump bigger than a fifth makes the tune hard to sing. Use steps.");
+    add(Object.keys(uniq).length >= 4, 0.5, "Good variety of notes.", "Use at least four different notes so the tune has shape.");
+    var pp = Math.round(CMP.perf * 4) / 2; pts += pp;
+    rub.push({ ok: pp >= 1.5, pt: 2, got: pp, txt: "Performance: " + pp + " out of 2." });
+    CMP.rub = rub; CMP.score = Math.round(pts * 2) / 2; CMP.pass = CMP.score >= CMP_PASS;
+    var rk = CMP.inst, rec = CMP_REC[rk] || { best: 0, tries: 0 };
+    var wasOk = rec.best >= CMP_PASS; rec.tries++; rec.best = Math.max(rec.best, CMP.score); if (CMP.pass && !wasOk) acadXp(60, "Song written"); CMP_REC[rk] = rec; cmpSave();
+  }
+  function cmpResult(body) {
+    body.appendChild(mk("p", "sg-blurb", (CMP.pass ? "Passed: " : "Not yet: ") + CMP.score + " out of 10. Pass mark " + CMP_PASS + "."));
+    body.appendChild(mk("p", "sg-p", "Your song in " + CMP.key.n + ": " + CMP.chords.join(" → ")));
+    CMP.rub.forEach(function (r) {
+      var row = mk("div", "sg-row"), tx = mk("span", "sg-rt");
+      tx.appendChild(mk("strong", "", r.txt)); tx.appendChild(mk("small", "", r.got + " of " + r.pt));
+      row.appendChild(tx); row.appendChild(mk("span", "sg-st", r.ok ? "✓" : "✗")); body.appendChild(row);
+    });
+    var hr = mk("button", "chip", "Hear my song"); hr.addEventListener("click", function () { cmpHear(true); }); body.appendChild(hr);
+    if (CMP.mode === "exam") {
+      var go = mk("button", "cta big", "Continue");
+      go.addEventListener("click", function () { $id("ear-sheet").hidden = true; CMP.phase = "done"; if (CMP.cb) CMP.cb({ pass: CMP.pass, score: CMP.score, need: CMP_PASS }); });
+      body.appendChild(go);
+    } else {
+      var again = mk("button", "cta big", "Write another"), cl = mk("button", "chip", "Close");
+      again.addEventListener("click", function () { cmpStart(CMP.inst, "practice"); }); cl.addEventListener("click", earClose);
+      body.appendChild(again); body.appendChild(cl);
+    }
+  }
+  function cmpRenderCard(list, inst) {
+    var rec = CMP_REC[inst], b = mk("button", "skill"), ic = mk("span", "sico" + (rec && rec.best >= CMP_PASS ? " done" : ""), rec && rec.best >= CMP_PASS ? "✓" : "✎"), tx = mk("span", "stx");
+    tx.appendChild(mk("strong", "", "Write a song"));
+    tx.appendChild(mk("small", "", "Choose chords, write a tune, perform it. Part of the Level 10 exam" + (rec ? " · best " + rec.best + "/10" : "")));
+    b.appendChild(ic); b.appendChild(tx);
+    b.addEventListener("click", function () { cmpStart(inst, "practice"); });
+    list.appendChild(b);
+  }
+
+/* ==== 280-academy.js ==== */
+  /* ---------- Academy: ranks, the daily session, unit checkpoints, level pages for Pro, diplomas ---------- */
+  var ACAD_RANKS = [{ n: "Newcomer", x: 0 }, { n: "Student", x: 150 }, { n: "Player", x: 450 }, { n: "Performer", x: 1000 }, { n: "Musician", x: 2000 }, { n: "Artist", x: 3500 }, { n: "Maestro", x: 6000 }];
+  var ACAD_TIERS = [
+    { k: "F", n: "Foundation Diploma", short: "Foundation", lv: [1, 2, 3, 4], skills: "first notes, chords, steady rhythm and simple songs" },
+    { k: "I", n: "Intermediate Diploma", short: "Intermediate", lv: [5, 6, 7, 8], skills: "playing in any key, styles and grooves, ear skills and writing your own music" },
+    { k: "P", n: "Professional Diploma", short: "Professional", lv: [9, 10], skills: "professional repertoire, chart reading, transposing, ear and skills checks and an original song" }
+  ];
+  var ACAD_CP = null;
+
+  function acadRank(xp) {
+    var i = 0;
+    while (i + 1 < ACAD_RANKS.length && xp >= ACAD_RANKS[i + 1].x) i++;
+    var nx = ACAD_RANKS[i + 1], cur = ACAD_RANKS[i];
+    return { i: i, name: cur.n, next: nx ? nx.n : null, from: cur.x, to: nx ? nx.x : cur.x, frac: nx ? (xp - cur.x) / (nx.x - cur.x) : 1 };
+  }
+  function acadXp(n, why) {
+    var before = acadRank(STU.xp || 0).i;
+    STU.xp = (STU.xp || 0) + n; stuSave();
+    var after = acadRank(STU.xp);
+    if (after.i > before) acadCelebrate("Rank up: " + after.name, "You now have " + STU.xp + " XP. " + (after.next ? "Next rank: " + after.next + "." : "You have reached the top rank."), "♫");
+    else lrnToast("+" + n + " XP · " + why);
+    if ($id("lrn-rank")) acadRenderRank();
+  }
+  function acadStars(id, delta) {
+    if (id.indexOf("ear:") === 0 || id.indexOf("cmp:") === 0) return;
+    acadXp(delta * (id.indexOf("song:") === 0 ? 15 : 10), id.indexOf("song:") === 0 ? "Song progress" : "Lesson progress");
+  }
+  function buildAcademy() {
+    if (STU.xp === undefined) {
+      var xp = 0;
+      Object.keys(lsStars).forEach(function (k) { if (k.indexOf(":") < 0) xp += 10 * lsStars[k]; else if (k.indexOf("song:") === 0) xp += 15 * lsStars[k]; });
+      Object.keys(SGE).forEach(function (k) { if (SGE[k].pass) xp += 100; });
+      STU.xp = xp; stuSave();
+    }
+    if (!STU.cp) STU.cp = {};
+    if (!STU.dip) STU.dip = {};
+  }
+  function acadInit() { acadCheckDiplomas(true); }
+
+  /* ---- Celebration card ---- */
+  function acadCelebrate(title, sub, glyph) {
+    var old = document.getElementById("acad-cele"); if (old) old.remove();
+    var ov = mk("div", "cele"), card = mk("div", "cele-card"), i;
+    ov.id = "acad-cele"; ov.setAttribute("role", "dialog"); ov.setAttribute("aria-label", title);
+    for (i = 0; i < 18; i++) { var n = mk("span", "cele-n", i % 3 === 0 ? "♫" : i % 3 === 1 ? "♪" : "♩"); n.style.left = (3 + i * 5.4) + "%"; n.style.animationDelay = (i % 6) * 0.18 + "s"; n.style.animationDuration = (2.4 + (i % 5) * 0.4) + "s"; ov.appendChild(n); }
+    card.appendChild(mk("div", "cele-g", glyph || "★")); card.appendChild(mk("h3", "", title)); card.appendChild(mk("p", "", sub));
+    var b = mk("button", "cta big", "Keep going"); b.addEventListener("click", function () { ov.remove(); });
+    card.appendChild(b); ov.appendChild(card); document.body.appendChild(ov);
+    setTimeout(function () { try { b.focus(); } catch (e) {} }, 60);
+  }
+
+  /* ---- Hero rank bar ---- */
+  function acadRenderRank() {
+    var box = $id("lrn-rank"), r = acadRank(STU.xp || 0);
+    box.innerHTML = "";
+    box.appendChild(mk("b", "", r.name));
+    var bar = mk("div", "pbar"), fill = mk("i"); fill.style.width = Math.round(r.frac * 100) + "%"; bar.appendChild(fill); box.appendChild(bar);
+    box.appendChild(mk("small", "", r.next ? (STU.xp || 0) + " / " + r.to + " XP" : (STU.xp || 0) + " XP"));
+  }
+
+  /* ---- Today's session: a warm-up, something new, and a song ---- */
+  function acadPlan() {
+    var inst = STU.inst, d = dayKey(), t = STU.today;
+    if (t && t.d === d && t.inst === inst) return t;
+    var all = curAllSkills(inst), done = all.filter(function (s) { return lrnSkillStars(s.id) > 0 && lrnLessonFor(s.id); }), wid = null, nx = lrnNextSkill(), sid = null;
+    if (done.length) {
+      done.sort(function (a, b) { return (lrnSkillStars(a.id) - lrnSkillStars(b.id)) || ((STU.mistakes[b.id] || 0) - (STU.mistakes[a.id] || 0)); });
+      var low = done.filter(function (s) { return lrnSkillStars(s.id) === lrnSkillStars(done[0].id); });
+      wid = low[Math.floor(Date.now() / 864e5) % low.length].id;
+    }
+    var songs = SONGS.filter(function (s) { return s.inst === inst && s.lv <= Math.max(1, STU.lv[inst] || 1); });
+    var open = songs.filter(function (s) { return !sgPassed(s.id); });
+    if (open.length) { var lvm = Math.max.apply(null, open.map(function (s) { return s.lv; })); var top = open.filter(function (s) { return s.lv === lvm; }); sid = top[0].id; }
+    else if (songs.length) sid = songs[Math.floor(Date.now() / 864e5) % songs.length].id;
+    t = STU.today = { d: d, inst: inst, wid: wid, nid: nx ? nx.id : null, sid: sid, w: wid ? 0 : 1, n: nx ? 0 : 1, s: sid ? 0 : 1, paid: 0 };
+    stuSave();
+    return t;
+  }
+  function acadMark(kind) {
+    var t = acadPlan();
+    if (t[kind]) return;
+    t[kind] = 1;
+    if (t.w && t.n && t.s && !t.paid) { t.paid = 1; stuSave(); acadXp(25, "Daily session complete"); acadCelebrate("Session complete", "Today's practice is done and your streak is safe. Come back tomorrow for a new one.", "♪"); }
+    else stuSave();
+    acadRenderToday();
+  }
+  function acadOnExercise(l, stars) {
+    if (!l.skill) return;
+    var t = acadPlan();
+    if (l.skill === t.wid) acadMark("w");
+    if (l.skill === t.nid && stars > 0) acadMark("n");
+  }
+  function acadRenderToday() {
+    var box = $id("lrn-today");
+    if (!box) return;
+    if (!STU.onboarded) { box.hidden = true; return; }
+    box.hidden = false;
+    acadRenderRank();
+    var t = acadPlan(), inst = STU.inst;
+    box.innerHTML = "";
+    var head = mk("div", "tdhead"), n = (t.w ? 1 : 0) + (t.n ? 1 : 0) + (t.s ? 1 : 0);
+    head.appendChild(mk("span", "lbl", "Today's session"));
+    head.appendChild(mk("small", "", n + " of 3 done · +25 XP when complete"));
+    box.appendChild(head);
+    function row(done, kind, title, sub, fn) {
+      var b = mk("button", "skill tdrow"), ic = mk("span", "sico" + (done ? " done" : ""), done ? "✓" : ""), tx = mk("span", "stx");
+      tx.appendChild(mk("small", "tdk", kind)); tx.appendChild(mk("strong", "", title)); tx.appendChild(mk("small", "", sub));
+      b.appendChild(ic); b.appendChild(tx); b.addEventListener("click", fn); box.appendChild(b);
+    }
+    if (t.wid) { var w = CUR_BY_ID[t.wid]; row(!!t.w, "Warm up", w.title, "Replay a skill you have learned and beat your stars", function () { lrnOpenSkill(t.wid); }); }
+    if (t.nid) { var nn = CUR_BY_ID[t.nid]; row(!!t.n, "Learn something new", nn.title, "Level " + nn.lv + " · " + nn.unit, function () { lrnOpenSkill(t.nid); }); }
+    if (t.sid) { var sg = SG_BY[t.sid]; row(!!t.s, "Play a song", sg.title, sg.tag + (sgPassed(sg.id) ? " · passed, play it again" : " · Level " + sg.lv), function () { sgOpen(t.sid); }); }
+    if (!t.wid && !t.nid && !t.sid) box.appendChild(mk("p", "hint", "Everything is done. Try an exam or write a song of your own."));
+    void inst;
+  }
+
+  /* ---- Unit checkpoints: play the last exercise of each of the three skills, in time ---- */
+  function acadCpKey(inst, lv, ui) { return inst + ":" + lv + ":" + ui; }
+  function acadUnitIndex(L, u) { return L.units.indexOf(u); }
+  function acadUnitFooter(card, inst, L, u) {
+    var ui = acadUnitIndex(L, u), rec = (STU.cp || {})[acadCpKey(inst, L.lv, ui)], ready = u.skills.every(function (s) { return lrnSkillStars(s.id) > 0; });
+    var b = mk("button", "skill sg-exam cprow"), ic = mk("span", "sico" + (rec && rec.pass ? " done" : ""), rec && rec.pass ? "✓" : "★"), tx = mk("span", "stx");
+    tx.appendChild(mk("strong", "", "Unit checkpoint"));
+    tx.appendChild(mk("small", "", rec && rec.pass ? "Passed · " + rec.date + " · tap to play it again" : ready ? "Play one exercise from each skill in time. You need 2 stars on all three." : "Finish the three skills above to unlock"));
+    b.appendChild(ic); b.appendChild(tx);
+    if (!ready && !(rec && rec.pass)) b.classList.add("lockedrow");
+    b.addEventListener("click", function () { if (ready || (rec && rec.pass)) acadCpStart(inst, L.lv, ui); else lrnToast("Finish the three skills in this unit first."); });
+    card.appendChild(b);
+  }
+  function acadCpStart(inst, lv, ui) {
+    var u = CUR[inst][lv - 1].units[ui], items = [];
+    u.skills.forEach(function (s) { var L = lrnLessonFor(s.id); if (L) { var it = lrnPlayable(L, L.exercises.length - 1); if (it) { it.cp = true; it.level = "Checkpoint · " + u.title; items.push(it); } } });
+    if (!items.length) { lrnToast("These lessons are not ready offline yet."); return; }
+    ACAD_CP = { inst: inst, lv: lv, ui: ui, items: items, i: 0, res: [] };
+    lrnCloseSheet("lesson-sheet");
+    LS.mode = "time";
+    lsOpen(items[0]);
+  }
+  function acadCpAfter(l, stars) {
+    var cp = ACAD_CP;
+    if (!cp || cp.items[cp.i] === undefined || cp.items[cp.i].id !== l.id) return null;
+    cp.res[cp.i] = stars;
+    var out = { coach: "" }, last = cp.i + 1 >= cp.items.length;
+    if (!last) {
+      out.coach = "Checkpoint piece " + (cp.i + 1) + " of " + cp.items.length + (stars >= 2 ? ": good." : ": below the 2-star mark. You can retry it, or carry on.");
+      out.next = function () { cp.i++; LS.mode = "time"; lsOpen(cp.items[cp.i]); }; out.nextLabel = "Next piece";
+      return out;
+    }
+    var ok = cp.items.every(function (it, k) { return (cp.res[k] || 0) >= 2; }), key = acadCpKey(cp.inst, cp.lv, cp.ui), old = STU.cp[key];
+    if (ok && !(old && old.pass)) { STU.cp[key] = { pass: true, date: dayKey() }; stuSave(); acadXp(50, "Checkpoint passed"); }
+    out.coach = ok ? "Checkpoint passed. This unit is yours." : "Not yet: you need 2 stars on all three pieces. Replay the skills that fell short, then try again.";
+    out.next = function () { showView("learn"); lrnRefresh(); }; out.nextLabel = "Back to your path";
+    ACAD_CP = null;
+    return out;
+  }
+
+  /* ---- Level pages: exam row for 1 to 8, the whole page for Pro levels ---- */
+  function acadExamRow(inst, lv) {
+    var rec = SGE[sgExKey(inst, lv)], n = sgLevelSongs(inst, lv).length;
+    var b = mk("button", "skill sg-exam"), ic = mk("span", "sico" + (rec && rec.pass ? " done" : ""), rec && rec.pass ? "✓" : "★"), tx = mk("span", "stx");
+    tx.appendChild(mk("strong", "", "Level " + lv + " exam"));
+    tx.appendChild(mk("small", "", rec && rec.pass ? "Passed · " + Math.round(rec.avg) + "% · view your certificate" : "Perform all " + n + " pieces" + (lv >= 9 ? ", then the ear and skills check" + (lv >= 10 ? " and a song of your own" : "") : "") + " to earn your certificate"));
+    b.appendChild(ic); b.appendChild(tx); b.addEventListener("click", function () { sgOpenExamView(inst, lv); });
+    return b;
+  }
+  function acadLevelFooter(box, inst, lv) {
+    var card = mk("section", "unit"); card.appendChild(mk("h4", "", "Level exam"));
+    card.appendChild(acadExamRow(inst, lv));
+    box.appendChild(card);
+  }
+  function acadProFrac(inst, lv) {
+    var s = sgLevelSongs(inst, lv); if (!s.length) return 0;
+    return s.filter(function (x) { return sgPassed(x.id); }).length / s.length;
+  }
+  function acadRenderPro(box, inst, lv) {
+    var head = mk("div", "lvhead"), songs = sgLevelSongs(inst, lv);
+    head.appendChild(mk("h3", "", "Level " + lv + ": " + sgLvTitle(inst, lv)));
+    head.appendChild(mk("p", "", Math.round(acadProFrac(inst, lv) * 100) + "% of the pieces passed"));
+    box.appendChild(head);
+    var c1 = mk("section", "unit"); c1.appendChild(mk("h4", "", "Pieces"));
+    songs.forEach(function (s) {
+      var b = mk("button", "skill"), ic = mk("span", "sico" + (sgPassed(s.id) ? " done" : ""), sgPassed(s.id) ? "✓" : "♪"), tx = mk("span", "stx");
+      tx.appendChild(mk("strong", "", s.title)); tx.appendChild(mk("small", "", s.tag + " · " + s.bars + " bars" + (SGP[s.id] ? " · best " + sgPctFmt(s.id) : "")));
+      b.appendChild(ic); b.appendChild(tx); b.appendChild(mk("span", "sg-st", starsText(sgSongStars(s.id))));
+      b.addEventListener("click", function () { sgOpen(s.id); });
+      c1.appendChild(b);
+    });
+    box.appendChild(c1);
+    var c2 = mk("section", "unit"); c2.appendChild(mk("h4", "", "Skills"));
+    var ek = lv >= 10 ? "p2" : "p1", er = EAR_REC[inst + ":" + ek], eb = mk("button", "skill"), ei = mk("span", "sico" + (er && er.best >= EAR_CFG[ek].pass ? " done" : ""), er && er.best >= EAR_CFG[ek].pass ? "✓" : "♫"), et = mk("span", "stx");
+    et.appendChild(mk("strong", "", EAR_CFG[ek].title)); et.appendChild(mk("small", "", "Practice it here. It is part of the Level " + lv + " exam" + (er ? " · best " + Math.floor(er.best * 100) + "%" : "")));
+    eb.appendChild(ei); eb.appendChild(et); eb.addEventListener("click", function () { earStart(inst, ek, "practice"); }); c2.appendChild(eb);
+    if (lv >= 10) {
+      var cr = CMP_REC[inst], cb = mk("button", "skill"), ci = mk("span", "sico" + (cr && cr.best >= CMP_PASS ? " done" : ""), cr && cr.best >= CMP_PASS ? "✓" : "✎"), ct = mk("span", "stx");
+      ct.appendChild(mk("strong", "", "Write a song")); ct.appendChild(mk("small", "", "Choose chords, write a tune and perform it" + (cr ? " · best " + cr.best + "/10" : "")));
+      cb.appendChild(ci); cb.appendChild(ct); cb.addEventListener("click", function () { cmpStart(inst, "practice"); }); c2.appendChild(cb);
+    }
+    box.appendChild(c2);
+    var c3 = mk("section", "unit"); c3.appendChild(mk("h4", "", "Level exam")); c3.appendChild(acadExamRow(inst, lv)); box.appendChild(c3);
+  }
+
+  /* ---- Diplomas ---- */
+  function acadId(name, inst, tag, date) {
+    var s = (name || "") + "|" + inst + "|" + tag + "|" + (date || ""), h = 2166136261, i, h2 = 5381, a, b;
+    for (i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; h2 = ((h2 << 5) + h2 + s.charCodeAt(i)) >>> 0; }
+    a = ("0000" + h.toString(36).toUpperCase()).slice(-4); b = ("0000" + h2.toString(36).toUpperCase()).slice(-4);
+    return "YB-" + a + "-" + b;
+  }
+  function acadTierDone(inst, t) { return t.lv.every(function (lv) { var r = SGE[sgExKey(inst, lv)]; return r && r.pass; }); }
+  function acadHasDiploma(inst, k) { return !!(STU.dip && STU.dip[inst + ":" + k]); }
+  function acadCheckDiplomas(silent) {
+    ["piano", "guitar"].forEach(function (inst) {
+      ACAD_TIERS.forEach(function (t) {
+        var key = inst + ":" + t.k;
+        if (STU.dip[key] || !acadTierDone(inst, t)) return;
+        var dates = t.lv.map(function (lv) { return SGE[sgExKey(inst, lv)].date || dayKey(); }).sort(), date = dates[dates.length - 1], nm = (STU.name || "").trim() || "Learner";
+        STU.dip[key] = { date: date, name: nm, id: acadId(nm, inst, t.k, date) }; stuSave();
+        if (!silent) { acadXp(200, t.n); acadCelebrate(t.n, "You earned the " + t.n + " on " + (inst === "piano" ? "piano" : "guitar") + ". Find it under Me, Diplomas and awards.", "★"); }
+      });
+    });
+  }
+  function acadDiplomaCanvas(inst, t, rec) {
+    var c = document.createElement("canvas"), g, i, name = rec.name;
+    c.width = 1200; c.height = 800; c.className = "sg-cert"; g = c.getContext("2d");
+    g.fillStyle = "#0B1411"; g.fillRect(0, 0, 1200, 800);
+    g.strokeStyle = "#DDB252"; g.lineWidth = 8; g.strokeRect(26, 26, 1148, 748); g.lineWidth = 2; g.strokeRect(46, 46, 1108, 708); g.strokeRect(58, 58, 1084, 684);
+    g.strokeStyle = "rgba(221,178,82,0.26)"; g.lineWidth = 2;
+    for (i = 0; i < 5; i++) { g.beginPath(); g.moveTo(110, 640 + i * 12); g.lineTo(1090, 640 + i * 12); g.stroke(); }
+    g.textAlign = "center"; g.fillStyle = "#DDB252"; g.font = "700 44px Fraunces, Georgia, serif"; g.fillText("YoBeat Academy", 600, 130);
+    g.fillStyle = "#EFE8D6"; g.font = "700 54px Fraunces, Georgia, serif"; g.fillText(t.n, 600, 210);
+    g.fillStyle = "#9DB0A6"; g.font = "400 24px Figtree, Arial, sans-serif"; g.fillText("is awarded to", 600, 268);
+    var fs = 78; g.font = "700 " + fs + "px Fraunces, Georgia, serif";
+    while (g.measureText(name).width > 900 && fs > 36) { fs -= 4; g.font = "700 " + fs + "px Fraunces, Georgia, serif"; }
+    g.fillStyle = "#FFFFFF"; g.fillText(name, 600, 360);
+    g.fillStyle = "#EFE8D6"; g.font = "400 30px Figtree, Arial, sans-serif";
+    g.fillText("for " + (inst === "piano" ? "piano" : "guitar") + ": levels " + t.lv[0] + " to " + t.lv[t.lv.length - 1], 600, 436);
+    g.fillStyle = "#9DB0A6"; g.font = "italic 400 25px Fraunces, Georgia, serif";
+    var words = ("Passed every level exam: " + t.skills + ".").split(" "), line = "", y = 492;
+    words.forEach(function (w) { var test = line ? line + " " + w : w; if (g.measureText(test).width > 880) { g.fillText(line, 600, y); y += 34; line = w; } else line = test; });
+    g.fillText(line, 600, y);
+    g.beginPath(); g.arc(1030, 570, 58, 0, 6.2832); g.fillStyle = "#DDB252"; g.fill();
+    g.fillStyle = "#0B1411"; g.font = "700 74px Fraunces, Georgia, serif"; g.fillText(t.k, 1030, 596);
+    g.fillStyle = "#9DB0A6"; g.font = "400 22px Figtree, Arial, sans-serif"; g.textAlign = "left";
+    g.fillText("Awarded " + rec.date, 120, 716); g.textAlign = "right"; g.fillText("Certificate ID " + rec.id, 1080, 716);
+    return c;
+  }
+  function acadOpenDiploma(inst, t) {
+    var rec = STU.dip[inst + ":" + t.k]; if (!rec) return;
+    $id("ear-sheet").hidden = false; document.body.classList.add("sheet-open");
+    $id("ear-meta").textContent = (inst === "piano" ? "Piano" : "Guitar") + " · Diploma"; $id("ear-title").textContent = t.n;
+    var body = $id("ear-body"); body.innerHTML = "";
+    var c = acadDiplomaCanvas(inst, t, rec), b = mk("button", "cta big", "Save diploma image");
+    b.addEventListener("click", function () {
+      c.toBlob(function (bl) { if (!bl) return; var a = document.createElement("a"); a.href = URL.createObjectURL(bl); a.download = "yobeat-" + t.short.toLowerCase() + "-diploma-" + inst + ".png"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000); });
+    });
+    body.appendChild(c); body.appendChild(b);
+    body.appendChild(mk("p", "sg-p", "This is a YoBeat certificate, not an accredited qualification. The ID is unique to you and the date it was earned."));
+  }
+  function acadRenderAwards() {
+    var box = $id("me-awards"); if (!box) return;
+    box.innerHTML = "";
+    ["piano", "guitar"].forEach(function (inst) {
+      box.appendChild(mk("h4", "aw-h", inst === "piano" ? "Piano" : "Guitar"));
+      ACAD_TIERS.forEach(function (t) {
+        var got = acadHasDiploma(inst, t.k), n = t.lv.filter(function (lv) { var r = SGE[sgExKey(inst, lv)]; return r && r.pass; }).length;
+        var b = mk("button", "skill awrow" + (got ? " got" : "")), ic = mk("span", "sico" + (got ? " done" : ""), got ? "★" : t.k), tx = mk("span", "stx");
+        tx.appendChild(mk("strong", "", t.n)); tx.appendChild(mk("small", "", got ? "Earned " + STU.dip[inst + ":" + t.k].date + " · tap to view" : n + " of " + t.lv.length + " level exams passed"));
+        b.appendChild(ic); b.appendChild(tx);
+        b.addEventListener("click", function () { if (got) acadOpenDiploma(inst, t); else lrnToast("Pass the level exams for levels " + t.lv[0] + " to " + t.lv[t.lv.length - 1] + " to earn it."); });
+        box.appendChild(b);
+      });
+    });
+    var lv = mk("p", "hint", "Level certificates are on each level's exam, in the Learn tab and the Songs tab.");
+    box.appendChild(lv);
+  }
+
+/* ==== 900-init.js ==== */
+  load();
+  buildPlay();
+  buildLessons();
+  buildTools();
+  buildAcademy();
+  buildLearn();
+  buildSongs();
+  buildEar();
+  buildPages();
+  showView("learn");
+  (function () {
+    var sp = document.getElementById("splash"), t0 = window.__splashT0 || Date.now();
+    if (!sp) return;
+    var wait = Math.max(0, 1500 - (Date.now() - t0));
+    setTimeout(function () {
+      sp.classList.add("hide");
+      setTimeout(function () { if (sp.parentNode) sp.parentNode.removeChild(sp); }, 600);
+    }, wait);
+  })();
+
+/* ==== 910-pwa.js ==== */
+  /* ---------- App install and offline ---------- */
+  (function () {
+    var panel = document.getElementById("install-panel");
+    var btn = document.getElementById("install-btn");
+    var msg = document.getElementById("install-msg");
+    var deferred = null;
+    var standalone = (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || window.navigator.standalone === true;
+    if (standalone && panel) panel.hidden = true;
+    window.addEventListener("beforeinstallprompt", function (e) {
+      e.preventDefault();
+      deferred = e;
+      if (btn) btn.hidden = false;
+    });
+    if (btn) btn.addEventListener("click", function () {
+      if (!deferred) return;
+      deferred.prompt();
+      deferred.userChoice.then(function () { deferred = null; btn.hidden = true; });
+    });
+    window.addEventListener("appinstalled", function () { if (panel) panel.hidden = true; });
+    if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+      navigator.serviceWorker.register("sw.js").then(function () {
+        if (msg) msg.textContent = "Works offline after the first visit.";
+      }).catch(function () {});
+    }
+  })();
+
+})();

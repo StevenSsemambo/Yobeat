@@ -1,0 +1,38 @@
+/* Design tokens: colours, fonts. Light by default, dark via OS setting or the theme button (data-theme). */
+:root { color-scheme: light; }
+:root {
+  --bg: #E6ECE6; --panel: #F6F8F3; --panel2: #ECF0E9; --ink: #13221C; --muted: #53675D; --line: #C8D3CB;
+  --pad: #DCE4DC; --pad-beat: #C9D5CB;
+  --accent: #C8962E; --accent-ink: #1C1507;
+  --lcd-bg: #12201A; --lcd-fg: #E8C066; --lcd-dim: #6F8A7C;
+  --c-kick: #E8502B; --c-snare: #E69210; --c-clap: #D83C86; --c-hat: #12998F; --c-open: #3A74E0; --c-log: #7C52DC;
+  --c-bass: #2A9A58; --c-lead: #B8602C; --c-keys: #2E8F7A; --c-chord: #7A5CC4;
+  --on: #FFFFFF;
+  --font-display: "Fraunces", "Georgia", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "Figtree", "Helvetica Neue", "Helvetica Neue", Arial, sans-serif;
+  --font-logo: "Fraunces", "Georgia", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0B1411; --panel: #13201B; --panel2: #1A2B25; --ink: #F1EDE0; --muted: #9DB1A7; --line: #2A3F37;
+  --pad: #1F322B; --pad-beat: #2B433A;
+  --accent: #DDB252; --accent-ink: #1C1507;
+  --lcd-bg: #060D0A; --lcd-fg: #E8C066; --lcd-dim: #5E7A6C;
+    --c-kick: #FF6B45; --c-snare: #FFB84D; --c-clap: #F0629A; --c-hat: #3FCBC3; --c-open: #5B9BFF; --c-log: #9B7CFF;
+    --c-bass: #4FD38A; --c-lead: #F0955F; --c-keys: #3FB596; --c-chord: #A98BF0;
+    --on: #0B1411;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0B1411; --panel: #13201B; --panel2: #1A2B25; --ink: #F1EDE0; --muted: #9DB1A7; --line: #2A3F37;
+  --pad: #1F322B; --pad-beat: #2B433A;
+  --accent: #DDB252; --accent-ink: #1C1507;
+  --lcd-bg: #060D0A; --lcd-fg: #E8C066; --lcd-dim: #5E7A6C;
+  --c-kick: #FF6B45; --c-snare: #FFB84D; --c-clap: #F0629A; --c-hat: #3FCBC3; --c-open: #5B9BFF; --c-log: #9B7CFF;
+  --c-bass: #4FD38A; --c-lead: #F0955F; --c-keys: #3FB596; --c-chord: #A98BF0;
+  --on: #0B1411;
+  color-scheme: dark;
+}
+
