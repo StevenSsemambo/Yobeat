@@ -3337,7 +3337,7 @@
     g.fillText(lv === 8 ? "has completed all eight levels on the " + inst : "has passed the Level " + lv + " exam on the " + inst, 600, 448);
     g.fillStyle = "#DDB252"; g.font = "italic 400 34px Fraunces, Georgia, serif"; g.fillText("“" + lt + "”", 600, 502);
     g.fillStyle = "#9DB0A6"; g.font = "400 24px Figtree, Arial, sans-serif"; g.fillText("Average score " + Math.round(pct) + "%" + (date ? "  ·  " + date : ""), 600, 568);
-    g.font = "400 20px Figtree, Arial, sans-serif"; g.fillText("Certificate ID " + acadId(name, inst, "L" + lv, date || ""), 600, 724);
+    g.font = "400 20px Figtree, Arial, sans-serif"; g.fillText("Certificate ID " + acadId(name, inst, "L" + lv, date || ""), 600, 738);
     g.beginPath(); g.arc(1000, 540, 62, 0, 6.2832); g.fillStyle = "#DDB252"; g.fill();
     g.fillStyle = "#0B1411"; g.font = "700 64px Fraunces, Georgia, serif"; g.fillText(String(lv), 1000, 562);
     return c;
