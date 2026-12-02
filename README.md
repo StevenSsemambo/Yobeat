@@ -89,3 +89,10 @@ Songs tab → Ear training: three practice tests per instrument (Ear basics, Pro
 - **Ten-level path**: levels 9 and 10 (Pro) have their own pages (pieces, ear and skills check, Write a song, exam). Diploma markers sit on the path after levels 4, 8 and 10.
 - **Diplomas** (Me tab): Foundation (levels 1-4 exams), Intermediate (5-8), Professional (9-10). Each has a unique ID and a downloadable image. IDs are generated on the device; a public verification service is not built yet. Level certificates now carry an ID too.
 - Code: `src/js/280-academy.js`.
+
+## Keyboard play (laptops)
+Every piano and guitar lesson and song can be played completely from a computer keyboard (checked for all 251 lessons and songs).
+- **Piano:** two rows. Lower row `Z X C V B N M , . /` are white keys, `S D F G H J K L ;` the black keys between them. Upper row `Q W E R T Y U I O P [ ]` are white keys, number row `2 3 5 6 7 9 0 - =` the black keys. Arrow keys shift the range. Lessons anchor the layout to their own notes.
+- **Guitar:** `1`–`0` strum the chord buttons, `Space` re-strums the last chord. Fret rows `Q/A/Z` (strings 5, 4, 3) play eight frets across; hold `Shift` for the other three strings.
+- `Enter` start/next, `Shift+Enter` hear it, `Esc` close the stage.
+- Key letters appear on the keys (option chip "Key letters", on by default for keyboard devices) and follow the user's keyboard layout where the browser reports it.

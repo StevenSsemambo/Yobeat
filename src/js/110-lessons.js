@@ -136,6 +136,7 @@
       fit(0);
     }
     lsReady();
+    plKeysPaint();
     cancelAnimationFrame(LS.raf);
     LS.raf = requestAnimationFrame(lsFrame);
     if (l.ear) setTimeout(function () { if (LS.on && LS.ear && LS.state === "ready") { lsStart(); if (!l.noHear) lsHear(true); } }, 700);
@@ -156,6 +157,7 @@
     lsEl.mode.hidden = false;
     lsEl.res.hidden = true;
     if (plEl.chords) plSetChords(null);
+    plKeysPaint();
     if (typeof lrnRefresh === "function") lrnRefresh();
     lsEl.retry.hidden = false;
     if (typeof earBack === "function") earBack();

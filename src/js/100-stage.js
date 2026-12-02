@@ -1,46 +1,20 @@
   /* ---------- Stage: full-screen piano and guitar, used for free play and for lessons ---------- */
   var PL = { mode: "piano", open: false, guide: true, names: true, sustain: false, chords: false,
-    start: 14, vis: 8, fret: 0, built: false, touches: {}, kw: 40 };
+    start: 14, vis: 8, fret: 0, built: false, touches: {}, kw: 40, kc: false, lastChord: "" };
   var P_LO = 36, N_WHITE = 36, WSEM = [0, 2, 4, 5, 7, 9, 11];
   var G_LOW = [40, 45, 50, 55, 59, 64];          /* open strings, low E to high e */
   var G_MAX = 16, G_VIS = 8;
   var G_CHORDS = [["Am", [-1, 0, 2, 2, 1, 0]], ["C", [-1, 3, 2, 0, 1, 0]], ["Bm", [-1, 2, 4, 4, 3, 2]], ["E", [0, 2, 2, 1, 0, 0]],
     ["Dm", [-1, -1, 0, 2, 3, 1]], ["F", [1, 3, 3, 2, 1, 1]], ["Em", [0, 2, 2, 0, 0, 0]], ["G", [3, 2, 0, 0, 0, 3]], ["D", [-1, -1, 0, 2, 3, 2]], ["A", [-1, 0, 2, 2, 2, 0]]];
   var PL_HELP = {
-    piano: "Tap or slide across the keys. Hit lower on a key for a louder note. Use the strip to jump between octaves.",
-    guitar: "Tap frets, or drag across the strings to strum. Tap a chord on the right to strum it."
+    piano: "Tap or slide across the keys. Hit lower on a key for a louder note. On a computer keyboard: Z to / play the lower octave, Q to ] the upper one, and the number row plays the black keys. Arrow keys move the range. Switch on Key letters to see them on the keys.",
+    guitar: "Tap frets, or drag across the strings to strum. Tap a chord on the right to strum it. On a computer keyboard: 1 to 0 strum the chords, the Q, A and Z rows are the frets (hold Shift for the lower three strings), Space strums again, arrows move along the neck."
   };
   var plEl = {}, plKeys = {}, plModeChips = {}, plOpt = {}, plFs = false, plToastT = null;
   function plClamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
   function whiteMidi(i) { return P_LO + 12 * Math.floor(i / 7) + WSEM[i % 7]; }
   function hasBlack(i) { return i < N_WHITE - 1 && [0, 1, 3, 4, 5].indexOf(i % 7) >= 0; }
   function midiName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
-  function inKey(m) {
-    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
-    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
-    return false;
-  }
-  function whiteMidi(i) { return P_LO + 12 * Math.floor(i / 7) + WSEM[i % 7]; }
-  function hasBlack(i) { return i < N_WHITE - 1 && [0, 1, 3, 4, 5].indexOf(i % 7) >= 0; }
-  function midiName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
-  function inKey(m) {
-    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
-    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
-    return false;
-  }
-  function hasBlack(i) { return i < N_WHITE - 1 && [0, 1, 3, 4, 5].indexOf(i % 7) >= 0; }
-  function midiName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
-  function inKey(m) {
-    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
-    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
-    return false;
-  }
-  function midiName(m) { return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
-  function inKey(m) {
-    var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
-    for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
-    return false;
-  }
   function inKey(m) {
     var sc = SCALES[state.scale], pc = ((m - state.root) % 12 + 12) % 12, k;
     for (k = 0; k < sc.per; k++) if (sc.iv[k] % 12 === pc) return true;
@@ -97,7 +71,7 @@
     if (!plEl.board) return;
     var pk = PL.mode === "piano", gt = PL.mode === "guitar";
     ["piano", "guitar"].forEach(function (k) { plModeChips[k].setAttribute("aria-pressed", PL.mode === k ? "true" : "false"); });
-    ["guide", "names", "sustain", "chords"].forEach(function (k) { plOpt[k].setAttribute("aria-pressed", PL[k] ? "true" : "false"); });
+    ["guide", "names", "sustain", "chords", "kc"].forEach(function (k) { plOpt[k].setAttribute("aria-pressed", PL[k] ? "true" : "false"); });
     plOpt.sustain.hidden = !pk; plOpt.chords.hidden = !pk;
     plEl.nav.hidden = false;
     plEl.strip.hidden = !pk;
@@ -115,11 +89,12 @@
     var mini = plEl.strip.clientWidth / N_WHITE;
     plEl.win.style.left = PL.start * mini + "px";
     plEl.win.style.width = PL.vis * mini + "px";
+    plKeysPaint();
   }
   function buildPiano() {
     var b = plEl.board, w = b.clientWidth;
     if (!w) return false;
-    b.className = "pboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "");
+    b.className = "pboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "") + (PL.kc ? " pl-kc" : "");
     b.innerHTML = "";
     plKeys = {};
     PL.vis = plClamp(Math.round(w / 42), 7, 24);
@@ -133,13 +108,14 @@
       k.className = "wk" + (m % 12 === 0 ? " c" : "");
       k.style.left = i * PL.kw + "px"; k.style.width = PL.kw + "px";
       k.setAttribute("data-midi", String(m));
-      k.innerHTML = "<span>" + midiName(m) + "</span>";
+      k.innerHTML = "<span>" + midiName(m) + "</span><i class=\"kc\"></i>";
       tr.appendChild(k); plKeys[m] = k;
       if (hasBlack(i)) {
         var bk = document.createElement("div"), bw = PL.kw * 0.62;
         bk.className = "bk";
         bk.style.left = (i + 1) * PL.kw - bw / 2 + "px"; bk.style.width = bw + "px";
         bk.setAttribute("data-midi", String(m + 1));
+        bk.innerHTML = "<i class=\"kc\"></i>";
         blacks.push(bk); plKeys[m + 1] = bk;
       }
     }
@@ -168,7 +144,7 @@
   function buildGuitar() {
     var b = plEl.board;
     if (!b.clientWidth) return false;
-    b.className = "pboard gboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "");
+    b.className = "pboard gboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "") + (PL.kc ? " pl-kc" : "");
     b.innerHTML = "";
     plKeys = {};
     for (var row = 0; row < 6; row++) {
@@ -180,7 +156,7 @@
         cell.className = "gc" + (f === 0 ? " nut" : "") + ((row === 2 && [3, 5, 7, 9, 15, 17, 19, 21].indexOf(f) >= 0) || ((row === 1 || row === 3) && f === 12) ? " dot" : "");
         cell.setAttribute("data-midi", String(m));
         cell.setAttribute("data-str", String(str)); cell.setAttribute("data-fret", String(f));
-        cell.innerHTML = "<span>" + (PL.names ? NOTE_NAMES[m % 12] : "") + "</span>";
+        cell.innerHTML = "<span>" + (PL.names ? NOTE_NAMES[m % 12] : "") + "</span><i class=\"kc\"></i>";
         r.appendChild(cell);
         if (!plKeys[m]) plKeys[m] = cell;
       }
@@ -188,6 +164,7 @@
     }
     plEl.gtitle.textContent = "Frets " + PL.fret + " to " + (PL.fret + G_VIS - 1);
     renderPlay();
+    plKeysPaint();
     return true;
   }
   function buildBoard() {
@@ -206,6 +183,7 @@
   }
   function strum(shape, name) {
     initAudio();
+    if (name) PL.lastChord = name;
     lessonHit("c", name, name ? plEl.chords.querySelector('[data-chord="' + name + '"]') : null);
     PL.fret = 0;
     if (PL.mode === "guitar") buildGuitar();
@@ -218,14 +196,6 @@
     });
   }
 
-  var PL_KEYS_W = ["KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK", "KeyL", "Semicolon", "Quote"];
-  var PL_KEYS_B = [["KeyW", 0], ["KeyE", 1], ["KeyT", 3], ["KeyY", 4], ["KeyU", 5], ["KeyO", 7], ["KeyP", 8]];
-  function codeMidi(code) {
-    var base = Math.ceil(PL.start / 7) * 7, i = PL_KEYS_W.indexOf(code);
-    if (i >= 0) return whiteMidi(Math.min(N_WHITE - 1, base + i));
-    for (var k = 0; k < PL_KEYS_B.length; k++) if (PL_KEYS_B[k][0] === code) return whiteMidi(Math.min(N_WHITE - 1, base + PL_KEYS_B[k][1])) + 1;
-    return 0;
-  }
   function openStage(mode) {
     PL.open = true;
     plEl.stage.hidden = false;
@@ -261,7 +231,7 @@
       var shape = G_LIB[nm];
       if (!shape) return;
       var c = document.createElement("button");
-      c.textContent = nm; c.setAttribute("data-chord", nm);
+      c.textContent = nm; c.setAttribute("data-chord", nm); c.appendChild(document.createElement("i")).className = "kc";
       c.setAttribute("aria-label", "Strum " + nm);
       c.addEventListener("pointerdown", function (e) { e.preventDefault(); strum(shape, nm); c.classList.add("hit"); });
       ["pointerup", "pointerleave", "pointercancel"].forEach(function (n) { c.addEventListener(n, function () { c.classList.remove("hit"); }); });
@@ -289,12 +259,12 @@
       c.addEventListener("click", function () { if (PL.mode !== x[0]) setMode(x[0]); });
       plEl.mode.appendChild(c); plModeChips[x[0]] = c;
     });
-    [["guide", "Key guide"], ["names", "Note names"], ["sustain", "Sustain"], ["chords", "Chords"]].forEach(function (x) {
+    [["guide", "Key guide"], ["names", "Note names"], ["sustain", "Sustain"], ["chords", "Chords"], ["kc", "Key letters"]].forEach(function (x) {
       var c = document.createElement("button");
       c.className = "chip"; c.textContent = x[1]; c.setAttribute("aria-pressed", "false");
       c.addEventListener("click", function () {
         PL[x[0]] = !PL[x[0]];
-        if (x[0] === "guide" || x[0] === "names") buildBoard(); else renderPlay();
+        if (x[0] === "guide" || x[0] === "names") buildBoard(); else { if (x[0] === "kc") plEl.board.classList.toggle("pl-kc", PL.kc); renderPlay(); }
       });
       plEl.opts.appendChild(c); plOpt[x[0]] = c;
     });
@@ -345,17 +315,6 @@
     });
     plEl.board.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
-    document.addEventListener("keydown", function (e) {
-      if (!PL.open) return;
-      if (e.code === "Escape") { closeStage(); return; }
-      var tag = e.target.tagName;
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
-      if (PL.mode !== "piano") return;
-      var m = codeMidi(e.code);
-      if (!m || !plKeys[m]) return;
-      e.preventDefault();
-      noteOn("k" + e.code, plKeys[m], null);
-    });
     document.addEventListener("keyup", function (e) { noteOff("k" + e.code); });
 
     document.addEventListener("fullscreenchange", function () {
