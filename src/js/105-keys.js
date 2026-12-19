@@ -26,7 +26,7 @@
     return 7 * o + w;
   }
   function kbAnchor() {
-    var a = Math.floor((PL.start + PL.vis / 2 - 9) / 7) * 7;
+    var a = Math.floor((PL.start + PL.vis / 2 - 9) / 7) * 7 + 7 * (PL.kbo || 0);
     if (LS.on && LS.lesson && LS.lesson.inst === "piano") {
       var lo = 1e9, hi = -1;
       LS.events.forEach(function (e) { if (e.kind !== "n") return; var w = kbWhiteIdx(e.key); if (w < lo) lo = w; if (w > hi) hi = w; });
@@ -111,6 +111,10 @@
       return;
     }
     if (e.repeat) return;
+    if ((e.code === "ArrowUp" || e.code === "ArrowDown") && PL.mode === "piano" && !(LS.on && LS.lesson)) {
+      e.preventDefault(); PL.kbo = plClamp((PL.kbo || 0) + (e.code === "ArrowUp" ? 1 : -1), -1, 1); plKeysPaint();
+      toast("Keyboard letters: octave " + (PL.kbo > 0 ? "+" : "") + PL.kbo); return;
+    }
     if (e.code === "ArrowLeft" || e.code === "ArrowRight") { if (onBtn) return; e.preventDefault(); (e.code === "ArrowLeft" ? plEl.left : plEl.right).click(); return; }
     if (PL.mode === "piano") {
       var m = kbPianoMap().byCode[e.code];

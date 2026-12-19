@@ -7,7 +7,7 @@
   var G_CHORDS = [["Am", [-1, 0, 2, 2, 1, 0]], ["C", [-1, 3, 2, 0, 1, 0]], ["Bm", [-1, 2, 4, 4, 3, 2]], ["E", [0, 2, 2, 1, 0, 0]],
     ["Dm", [-1, -1, 0, 2, 3, 1]], ["F", [1, 3, 3, 2, 1, 1]], ["Em", [0, 2, 2, 0, 0, 0]], ["G", [3, 2, 0, 0, 0, 3]], ["D", [-1, -1, 0, 2, 3, 2]], ["A", [-1, 0, 2, 2, 2, 0]]];
   var PL_HELP = {
-    piano: "Tap or slide across the keys. Hit lower on a key for a louder note. On a computer keyboard: Z to / play the lower octave, Q to ] the upper one, and the number row plays the black keys. Hold Shift to play a key one octave higher, so the whole keyboard is reachable. Arrow keys move the range. Switch on Key letters to see them on the keys.",
+    piano: "Tap or slide across the keys. Hit lower on a key for a louder note. On a computer keyboard: Z to / play the lower octave, Q to ] the upper one, and the number row plays the black keys. Hold Shift to play a key one octave higher, so the whole keyboard is reachable. Left and right arrows move the range; up and down arrows move the letters one octave. Switch on Key letters to see them on the keys.",
     guitar: "Tap frets, or drag across the strings to strum. Tap a chord on the right to strum it. On a computer keyboard: 1 to 0 strum the chords, the Q, A and Z rows are the frets (hold Shift for the lower three strings), Space strums again, arrows move along the neck."
   };
   var plEl = {}, plKeys = {}, plModeChips = {}, plOpt = {}, plFs = false, plToastT = null;
