@@ -25,6 +25,25 @@
     return bd <= 3 ? best : -1;
   }
 
+  /* Real classical guitar: recorded notes E2 to C5 (University of Iowa Musical Instrument Samples, prepared by Tonejs-Instruments), every semitone. */
+  var SMG = { lo: 40, hi: 72, buf: {}, loading: false };
+  function smgName(m) { return ["C", "Cs", "D", "Ds", "E", "F", "Fs", "G", "Gs", "A", "As", "B"][m % 12] + (Math.floor(m / 12) - 1); }
+  function smgLoad() {
+    if (SMG.loading || !ctx || !window.fetch) return;
+    SMG.loading = true;
+    for (var m = SMG.lo; m <= SMG.hi; m++) (function (mm) {
+      fetch("samples/guitar/" + smgName(mm) + ".mp3").then(function (r) { return r.ok ? r.arrayBuffer() : Promise.reject(); })
+        .then(function (ab) { return new Promise(function (ok, no) { ctx.decodeAudioData(ab, ok, no); }); })
+        .then(function (b) { SMG.buf[mm] = b; }).catch(function () {});
+    })(m);
+  }
+  function smgNear(m) {
+    if (m < SMG.lo - 2 || m > SMG.hi + 7) return -1;
+    var r = Math.max(SMG.lo, Math.min(SMG.hi, m));
+    for (var d = 0; d <= 3; d++) { if (SMG.buf[r - d]) return r - d; if (d && SMG.buf[r + d]) return r + d; }
+    return -1;
+  }
+
   function initAudio() {
     if (ctx) { if (ctx.state === "suspended") ctx.resume(); return; }
     var AC = window.AudioContext || window.webkitAudioContext;
@@ -42,7 +61,7 @@
     var d = noiseBuf.getChannelData(0);
     for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     if (ctx.state === "suspended") ctx.resume();
-    smpLoad();
+    smpLoad(); smgLoad();
   }
   function setMaster(v) {
     state.master = Math.max(0.1, Math.min(1, v));
@@ -139,6 +158,18 @@
       noise(t, 0.06, "bandpass", Math.min(4000, f * 6), 1.2, 0.07, 0.03);
     },
     guitar: function (f, t, len) {
+      var gm = Math.round(69 + 12 * Math.log(f / 440) / Math.LN2), gr = smgNear(gm);
+      if (gr >= 0) {
+        var gs = ctx.createBufferSource(), gg = ctx.createGain();
+        gs.buffer = SMG.buf[gr]; gs.playbackRate.value = Math.pow(2, (gm - gr) / 12);
+        var gh = Math.min(3.6, 0.7 + len * 2);
+        gg.gain.setValueAtTime(0.85, t); gg.gain.setValueAtTime(0.85, t + gh); gg.gain.exponentialRampToValueAtTime(0.001, t + gh + 0.45);
+        gs.connect(gg); gg.connect(cur); gs.start(t); gs.stop(t + gh + 0.5);
+        return;
+      }
+      INSTR.guitarSynth(f, t, len);
+    },
+    guitarSynth: function (f, t, len) {
       var buf = ksBuffer(f, 0.9972, 1.8, 0.14);
       var src = ctx.createBufferSource(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
       src.buffer = buf;

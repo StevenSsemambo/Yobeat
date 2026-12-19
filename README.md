@@ -114,3 +114,6 @@ The "Piano" sound plays recorded notes of a real grand piano (Salamander Grand P
 
 ## Backing beat
 On the instrument stage, the **Beat** button opens an optional backing beat: Rock, Pop, Ballad, Funk, Disco, Reggae, Afrobeat, Hip-hop, Shuffle, Jazz swing, Waltz or a plain click. Choose the style, set the speed (50 to 180 BPM) and volume, and press Start. A count-in and drum fills can be switched off. The beat is off by default, and it stops by itself when a lesson starts or the instrument closes. The patterns are standard grooves written in `src/js/108-beat.js`, played with recordings of a real acoustic kit (Pearl Master Studio by enoe, CC BY 3.0, about 180 KB in `public/samples/drums/`) and credited under Me > About. Rim, clap, shaker and cowbell are generated in the browser. Chord-following bass and accompaniment are not built yet.
+
+## Real guitar sound
+The "Guitar" sound plays recorded notes of a classical guitar (University of Iowa Electronic Music Studios Musical Instrument Samples, prepared as single notes by Tonejs-Instruments, CC BY 3.0): every semitone from E2 to C5, shortened to 4.6 seconds each, about 1.2 MB in `public/samples/guitar/`. Notes above C5 are pitched up from C5, and the built-in synthesized guitar plays until the recordings load or if they cannot. They are cached for offline use and credited under Me > About.
