@@ -129,6 +129,17 @@
       var src = ctx.createBufferSource(), g = ctx.createGain();
       src.buffer = SMP.buf[r];
       src.playbackRate.value = Math.pow(2, (m - r) / 12);
+      if (len === Infinity) {
+        /* key held down: the note rings and slowly dies away by itself; off() is the damper coming down */
+        g.gain.setValueAtTime(1, t);
+        src.connect(g); g.connect(cur); src.start(t);
+        return { off: function (when, fade) {
+          try {
+            g.gain.cancelScheduledValues(when); g.gain.setValueAtTime(Math.max(0.001, g.gain.value), when);
+            g.gain.exponentialRampToValueAtTime(0.001, when + fade); src.stop(when + fade + 0.05);
+          } catch (e) {}
+        } };
+      }
       var hold = Math.min(6.5, 1.1 + len * 2.2);
       g.gain.setValueAtTime(1, t);
       g.gain.setValueAtTime(1, t + hold);
@@ -188,8 +199,9 @@
     g.gain.value = typeof vel === "number" ? vel : 0.8;
     g.connect(keysBus);
     cur = g;
-    (INSTR[state.inst.keys] || INSTR.piano)(midiFreq(m), t, len);
+    return (INSTR[state.inst.keys] || INSTR.piano)(midiFreq(m), t, len);
   }
+  function pianoHeldOk(m) { return state.inst.keys === "piano" && smpNear(m) >= 0; }
 
 /* ==== 080-tabs.js ==== */
   /* ---------- Navigation (Learn, Play, Tools, Me) and the colour theme ---------- */
@@ -268,14 +280,23 @@
     else lessonHit("n", m, el);
     var notes = (PL.chords && PL.mode === "piano") ? triad(m) : [m];
     var t = ctx.currentTime + 0.004;
-    notes.forEach(function (n, i) { playMidi(n, t + i * 0.012, PL.sustain ? 2.4 : 0.9, vel); });
+    var voices = [];
+    notes.forEach(function (n, i) {
+      var held = PL.mode === "piano" && pianoHeldOk(n);
+      var v = playMidi(n, t + i * 0.012, held ? Infinity : (PL.sustain ? 2.4 : 0.9), vel);
+      if (held && v && v.off) voices.push(v);
+    });
     el.classList.add("down");
-    PL.touches[pid] = { el: el, t0: ctx.currentTime };
+    PL.touches[pid] = { el: el, t0: ctx.currentTime, voices: voices };
   }
   function noteOff(pid) {
     var tc = PL.touches[pid];
     if (!tc) return;
     tc.el.classList.remove("down");
+    if (tc.voices && tc.voices.length && !PL.sustain) {
+      var now = ctx.currentTime, fade = 0.22;
+      tc.voices.forEach(function (v) { v.off(now, fade); });
+    }
     delete PL.touches[pid];
   }
 

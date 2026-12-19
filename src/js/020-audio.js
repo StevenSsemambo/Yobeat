@@ -103,6 +103,17 @@
       var src = ctx.createBufferSource(), g = ctx.createGain();
       src.buffer = SMP.buf[r];
       src.playbackRate.value = Math.pow(2, (m - r) / 12);
+      if (len === Infinity) {
+        /* key held down: the note rings and slowly dies away by itself; off() is the damper coming down */
+        g.gain.setValueAtTime(1, t);
+        src.connect(g); g.connect(cur); src.start(t);
+        return { off: function (when, fade) {
+          try {
+            g.gain.cancelScheduledValues(when); g.gain.setValueAtTime(Math.max(0.001, g.gain.value), when);
+            g.gain.exponentialRampToValueAtTime(0.001, when + fade); src.stop(when + fade + 0.05);
+          } catch (e) {}
+        } };
+      }
       var hold = Math.min(6.5, 1.1 + len * 2.2);
       g.gain.setValueAtTime(1, t);
       g.gain.setValueAtTime(1, t + hold);
@@ -162,5 +173,6 @@
     g.gain.value = typeof vel === "number" ? vel : 0.8;
     g.connect(keysBus);
     cur = g;
-    (INSTR[state.inst.keys] || INSTR.piano)(midiFreq(m), t, len);
+    return (INSTR[state.inst.keys] || INSTR.piano)(midiFreq(m), t, len);
   }
+  function pianoHeldOk(m) { return state.inst.keys === "piano" && smpNear(m) >= 0; }

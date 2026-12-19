@@ -109,3 +109,5 @@ On computers, the instrument stage has a **Keys** button that opens a picture of
 
 ## Real grand piano sound
 The "Piano" sound plays recorded notes of a real grand piano (Salamander Grand Piano by Alexander Holm, CC BY 3.0, 30 notes shortened to 9 seconds each, about 1.9 MB in `public/samples/piano/`). Each key is pitched from the nearest recorded note. They are cached for offline use by the service worker. Until they load, or if they cannot, the built-in synthesized piano plays. The attribution is in Me > About. The E-piano and Guitar sounds are still made in the browser.
+
+**Holding keys:** on the sampled piano a note keeps ringing for as long as the key is held (it fades naturally, like a real piano) and stops with a short damper fade when the key is released. Any number of keys can be held together. The **Sustain** option works like the sustain pedal: released notes keep ringing.

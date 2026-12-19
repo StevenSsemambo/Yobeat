@@ -47,14 +47,23 @@
     else lessonHit("n", m, el);
     var notes = (PL.chords && PL.mode === "piano") ? triad(m) : [m];
     var t = ctx.currentTime + 0.004;
-    notes.forEach(function (n, i) { playMidi(n, t + i * 0.012, PL.sustain ? 2.4 : 0.9, vel); });
+    var voices = [];
+    notes.forEach(function (n, i) {
+      var held = PL.mode === "piano" && pianoHeldOk(n);
+      var v = playMidi(n, t + i * 0.012, held ? Infinity : (PL.sustain ? 2.4 : 0.9), vel);
+      if (held && v && v.off) voices.push(v);
+    });
     el.classList.add("down");
-    PL.touches[pid] = { el: el, t0: ctx.currentTime };
+    PL.touches[pid] = { el: el, t0: ctx.currentTime, voices: voices };
   }
   function noteOff(pid) {
     var tc = PL.touches[pid];
     if (!tc) return;
     tc.el.classList.remove("down");
+    if (tc.voices && tc.voices.length && !PL.sustain) {
+      var now = ctx.currentTime, fade = 0.22;
+      tc.voices.forEach(function (v) { v.off(now, fade); });
+    }
     delete PL.touches[pid];
   }
 
