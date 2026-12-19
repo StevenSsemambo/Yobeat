@@ -145,3 +145,6 @@ a.chip { text-decoration: none; color: inherit; display: inline-block; }
 .chordcol button { position: relative; }
 .chordcol button .kc { position: absolute; top: 5px; left: 8px; font-size: 0.62rem; color: rgba(255, 244, 220, 0.7); }
 .chordcol button.tgt .kc { color: #ffd54a; }
+/* left-handed guitar: mirror the neck, keep text upright */
+.gboard.lefty { transform: scaleX(-1); }
+.gboard.lefty .gc span, .gboard.lefty .gc .kc { transform: scaleX(-1); }

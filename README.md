@@ -96,3 +96,6 @@ Every piano and guitar lesson and song can be played completely from a computer 
 - **Guitar:** `1`–`0` strum the chord buttons, `Space` re-strums the last chord. Fret rows `Q/A/Z` (strings 5, 4, 3) play eight frets across; hold `Shift` for the other three strings.
 - `Enter` start/next, `Shift+Enter` hear it, `Esc` close the stage.
 - Key letters appear on the keys (option chip "Key letters", on by default for keyboard devices) and follow the user's keyboard layout where the browser reports it.
+
+## Phone and accessibility options
+Play options (the "More" panel on the instrument stage) now include **Big keys** (wider piano keys that are easier to hit on a phone) and **Left-handed** (mirrors the guitar neck). Both settings are remembered on the device.

@@ -1,6 +1,6 @@
   /* ---------- Stage: full-screen piano and guitar, used for free play and for lessons ---------- */
   var PL = { mode: "piano", open: false, guide: true, names: true, sustain: false, chords: false,
-    start: 14, vis: 8, fret: 0, built: false, touches: {}, kw: 40, kc: false, lastChord: "" };
+    start: 14, vis: 8, fret: 0, built: false, touches: {}, kw: 40, kc: false, big: false, lefty: false, lastChord: "" };
   var P_LO = 36, N_WHITE = 36, WSEM = [0, 2, 4, 5, 7, 9, 11];
   var G_LOW = [40, 45, 50, 55, 59, 64];          /* open strings, low E to high e */
   var G_MAX = 16, G_VIS = 8;
@@ -71,7 +71,7 @@
     if (!plEl.board) return;
     var pk = PL.mode === "piano", gt = PL.mode === "guitar";
     ["piano", "guitar"].forEach(function (k) { plModeChips[k].setAttribute("aria-pressed", PL.mode === k ? "true" : "false"); });
-    ["guide", "names", "sustain", "chords", "kc"].forEach(function (k) { plOpt[k].setAttribute("aria-pressed", PL[k] ? "true" : "false"); });
+    ["guide", "names", "sustain", "chords", "kc", "big", "lefty"].forEach(function (k) { plOpt[k].setAttribute("aria-pressed", PL[k] ? "true" : "false"); });
     plOpt.sustain.hidden = !pk; plOpt.chords.hidden = !pk;
     plEl.nav.hidden = false;
     plEl.strip.hidden = !pk;
@@ -97,7 +97,7 @@
     b.className = "pboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "") + (PL.kc ? " pl-kc" : "");
     b.innerHTML = "";
     plKeys = {};
-    PL.vis = plClamp(Math.round(w / 42), 7, 24);
+    PL.vis = plClamp(Math.round(w / (PL.big ? 64 : 42)), 5, 24);
     PL.kw = w / PL.vis;
     var tr = document.createElement("div");
     tr.className = "ptrack";
@@ -144,7 +144,7 @@
   function buildGuitar() {
     var b = plEl.board;
     if (!b.clientWidth) return false;
-    b.className = "pboard gboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "") + (PL.kc ? " pl-kc" : "");
+    b.className = "pboard gboard" + (PL.guide ? " pl-guide" : "") + (PL.names ? " pl-names" : "") + (PL.kc ? " pl-kc" : "") + (PL.lefty ? " lefty" : "");
     b.innerHTML = "";
     plKeys = {};
     for (var row = 0; row < 6; row++) {
@@ -259,12 +259,13 @@
       c.addEventListener("click", function () { if (PL.mode !== x[0]) setMode(x[0]); });
       plEl.mode.appendChild(c); plModeChips[x[0]] = c;
     });
-    [["guide", "Key guide"], ["names", "Note names"], ["sustain", "Sustain"], ["chords", "Chords"], ["kc", "Key letters"]].forEach(function (x) {
+    [["guide", "Key guide"], ["names", "Note names"], ["sustain", "Sustain"], ["chords", "Chords"], ["kc", "Key letters"], ["big", "Big keys"], ["lefty", "Left-handed"]].forEach(function (x) {
       var c = document.createElement("button");
       c.className = "chip"; c.textContent = x[1]; c.setAttribute("aria-pressed", "false");
       c.addEventListener("click", function () {
         PL[x[0]] = !PL[x[0]];
-        if (x[0] === "guide" || x[0] === "names") buildBoard(); else { if (x[0] === "kc") plEl.board.classList.toggle("pl-kc", PL.kc); renderPlay(); }
+        try { localStorage.setItem("yobeat-acc", JSON.stringify({ big: PL.big, lefty: PL.lefty })); } catch (e) {}
+        if (x[0] === "guide" || x[0] === "names" || x[0] === "big") buildBoard(); else if (x[0] === "lefty") plEl.board.classList.toggle("lefty", PL.lefty && PL.mode === "guitar"); else { if (x[0] === "kc") plEl.board.classList.toggle("pl-kc", PL.kc); renderPlay(); }
       });
       plEl.opts.appendChild(c); plOpt[x[0]] = c;
     });

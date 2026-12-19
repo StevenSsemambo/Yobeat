@@ -1,5 +1,5 @@
 /* YoBeat service worker: the app shell is cached on first visit, so it opens and plays offline. */
-const CACHE = "yobeat-7b2b3ea902";
+const CACHE = "yobeat-02c2a4ab96";
 const SHELL = ["./", "index.html", "app.js", "css/tokens.css", "css/base.css", "css/stage.css", "css/console.css", "css/learn.css", "css/look.css", "css/shell.css",
   "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/favicon.svg"];
 

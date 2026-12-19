@@ -137,6 +137,7 @@
     }
   }
   function buildKeys() {
+    try { var ac = JSON.parse(localStorage.getItem("yobeat-acc") || "{}"); PL.big = !!ac.big; PL.lefty = !!ac.lefty; } catch (e) {}
     try { PL.kc = !!(window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches); } catch (e) { PL.kc = false; }
     if (plOpt.kc) plOpt.kc.setAttribute("aria-pressed", PL.kc ? "true" : "false");
     document.addEventListener("keydown", kbDown);
