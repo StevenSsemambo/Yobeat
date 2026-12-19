@@ -100,6 +100,7 @@
     if (!PL.open) return;
     if (e.code === "Escape") { if (kbGuideShown()) kbGuideClose(); else closeStage(); return; }
     if (kbGuideShown()) return;
+    if (e.target && e.target.tagName === "INPUT") return;
     var tag = e.target && e.target.tagName;
     if (e.ctrlKey || e.metaKey || e.altKey || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
     var onBtn = tag === "BUTTON", i;

@@ -169,3 +169,11 @@ a.chip { text-decoration: none; color: inherit; display: inline-block; }
 .kg ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 0.86rem; line-height: 1.4; color: #cfd8d3; }
 kbd { font-family: var(--font-mono); font-size: 0.78rem; padding: 1px 6px; border-radius: 5px; border: 1px solid #2D443B; background: #0E1714; color: #fff; }
 @media (pointer: coarse) { #pl-kbg { display: none; } }
+/* backing beat panel */
+.beatpop { right: auto; left: 10px; max-height: calc(100% - 70px); overflow-y: auto; }
+.beatpop .btrow { display: flex; align-items: center; gap: 8px; }
+.beatpop .btrow input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.beatpop .btrow b { font-family: var(--font-mono); font-size: 0.8rem; min-width: 64px; text-align: right; }
+.beatpop .btrow span { font-size: 0.8rem; color: #9DB1A7; min-width: 52px; }
+#pl-beat[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+#bt-go[aria-pressed="true"] { background: #D64545; border-color: #D64545; color: #fff; }

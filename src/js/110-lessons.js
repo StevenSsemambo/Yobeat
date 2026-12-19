@@ -102,6 +102,7 @@
     lsEl.prog.textContent = LS.ear ? (LS.lesson.prompt || "Listen, then play it back") : LS.lesson.level + " · " + LS.lesson.bpm + " BPM · press Start";
   }
   function lsOpen(l) {
+    beatStop(); if (BEAT.el) BEAT.el.hidden = true;
     lsPrepare(l);
     LS.on = true;
     plEl.stage.classList.add("lesson-on");

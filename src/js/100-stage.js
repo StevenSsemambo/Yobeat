@@ -221,6 +221,7 @@
     if (window.innerHeight > window.innerWidth) toast("Turn your phone sideways for the whole instrument");
   }
   function closeStage() {
+    beatStop(); if (BEAT.el) BEAT.el.hidden = true;
     lessonStop();
     Object.keys(PL.touches).forEach(noteOff);
     PL.open = false;

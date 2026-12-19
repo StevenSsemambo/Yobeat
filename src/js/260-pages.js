@@ -76,6 +76,7 @@
     b.appendChild(pgP("The piano uses recorded notes of a real grand piano and the other sounds are made in your browser, so they are close to the real instrument. The AI tutor can make mistakes. If something it says does not feel right, ask your teacher or try another source."));
     b.appendChild(pgH("Credits"));
     b.appendChild(pgP("Piano sound: Salamander Grand Piano by Alexander Holm, licensed under Creative Commons Attribution 3.0 (creativecommons.org/licenses/by/3.0). The recordings were shortened and converted for use in this app."));
+    b.appendChild(pgP("Drum sounds for the backing beat: Pearl Master Studio drum kit by enoe, licensed under Creative Commons Attribution 3.0. The recordings were shortened and converted for use in this app."));
   } };
 
   PG.privacy = { title: "Privacy", build: function (b) {
