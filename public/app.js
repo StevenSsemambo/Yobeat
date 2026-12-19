@@ -190,7 +190,7 @@
   var G_CHORDS = [["Am", [-1, 0, 2, 2, 1, 0]], ["C", [-1, 3, 2, 0, 1, 0]], ["Bm", [-1, 2, 4, 4, 3, 2]], ["E", [0, 2, 2, 1, 0, 0]],
     ["Dm", [-1, -1, 0, 2, 3, 1]], ["F", [1, 3, 3, 2, 1, 1]], ["Em", [0, 2, 2, 0, 0, 0]], ["G", [3, 2, 0, 0, 0, 3]], ["D", [-1, -1, 0, 2, 3, 2]], ["A", [-1, 0, 2, 2, 2, 0]]];
   var PL_HELP = {
-    piano: "Tap or slide across the keys. Hit lower on a key for a louder note. On a computer keyboard: Z to / play the lower octave, Q to ] the upper one, and the number row plays the black keys. Arrow keys move the range. Switch on Key letters to see them on the keys.",
+    piano: "Tap or slide across the keys. Hit lower on a key for a louder note. On a computer keyboard: Z to / play the lower octave, Q to ] the upper one, and the number row plays the black keys. Hold Shift to play a key one octave higher, so the whole keyboard is reachable. Arrow keys move the range. Switch on Key letters to see them on the keys.",
     guitar: "Tap frets, or drag across the strings to strum. Tap a chord on the right to strum it. On a computer keyboard: 1 to 0 strum the chords, the Q, A and Z rows are the frets (hold Shift for the lower three strings), Space strums again, arrows move along the neck."
   };
   var plEl = {}, plKeys = {}, plModeChips = {}, plOpt = {}, plFs = false, plToastT = null;
@@ -578,7 +578,7 @@
   /* What key reaches a lesson event, or null. The reachability test uses this. */
   function kbReach(kind, key) {
     var i;
-    if (kind === "n") return PL.mode === "piano" ? (kbPianoMap().byMidi[key] || null) : null;
+    if (kind === "n") return PL.mode === "piano" ? (kbPianoMap().byMidi[key] || (kbPianoMap().byMidi[key - 12] ? "Shift+" + kbPianoMap().byMidi[key - 12] : null)) : null;
     if (kind === "c") {
       var ch = plEl.chords ? plEl.chords.children : [];
       for (i = 0; i < ch.length && i < KB_CH.length; i++) if (ch[i].getAttribute("data-chord") === key) return KB_CH[i];
@@ -632,6 +632,7 @@
     if (e.code === "ArrowLeft" || e.code === "ArrowRight") { if (onBtn) return; e.preventDefault(); (e.code === "ArrowLeft" ? plEl.left : plEl.right).click(); return; }
     if (PL.mode === "piano") {
       var m = kbPianoMap().byCode[e.code];
+      if (m && e.shiftKey) m += 12;
       if (m && plKeys[m]) { e.preventDefault(); noteOn("k" + e.code, plKeys[m], null); }
       return;
     }

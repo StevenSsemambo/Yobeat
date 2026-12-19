@@ -60,7 +60,7 @@
   /* What key reaches a lesson event, or null. The reachability test uses this. */
   function kbReach(kind, key) {
     var i;
-    if (kind === "n") return PL.mode === "piano" ? (kbPianoMap().byMidi[key] || null) : null;
+    if (kind === "n") return PL.mode === "piano" ? (kbPianoMap().byMidi[key] || (kbPianoMap().byMidi[key - 12] ? "Shift+" + kbPianoMap().byMidi[key - 12] : null)) : null;
     if (kind === "c") {
       var ch = plEl.chords ? plEl.chords.children : [];
       for (i = 0; i < ch.length && i < KB_CH.length; i++) if (ch[i].getAttribute("data-chord") === key) return KB_CH[i];
@@ -114,6 +114,7 @@
     if (e.code === "ArrowLeft" || e.code === "ArrowRight") { if (onBtn) return; e.preventDefault(); (e.code === "ArrowLeft" ? plEl.left : plEl.right).click(); return; }
     if (PL.mode === "piano") {
       var m = kbPianoMap().byCode[e.code];
+      if (m && e.shiftKey) m += 12;
       if (m && plKeys[m]) { e.preventDefault(); noteOn("k" + e.code, plKeys[m], null); }
       return;
     }

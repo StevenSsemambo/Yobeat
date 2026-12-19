@@ -99,3 +99,5 @@ Every piano and guitar lesson and song can be played completely from a computer 
 
 ## Phone and accessibility options
 Play options (the "More" panel on the instrument stage) now include **Big keys** (wider piano keys that are easier to hit on a phone) and **Left-handed** (mirrors the guitar neck). Both settings are remembered on the device.
+
+**Reaching every piano key from a laptop:** the two rows cover about two and a half octaves at a time. Hold `Shift` with any piano letter to play it one octave higher, and use the arrow keys to move the whole range up or down.
