@@ -327,7 +327,11 @@
       rz = setTimeout(function () { if (PL.open) buildBoard(); }, 120);
     });
     Array.prototype.forEach.call(document.querySelectorAll("#launch .lcard"), function (c) {
-      c.addEventListener("click", function () { openStage(c.getAttribute("data-inst")); });
+      c.addEventListener("click", function () {
+        openStage(c.getAttribute("data-inst"));
+        var seen = false; try { seen = !!localStorage.getItem("yobeat-kbguide"); } catch (e) {}
+        if (PL.kc && !seen) setTimeout(function () { if (PL.open && !LS.on) kbGuideOpen(); }, 500);
+      });
     });
   }
 

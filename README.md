@@ -103,3 +103,6 @@ Play options (the "More" panel on the instrument stage) now include **Big keys**
 **Reaching every piano key from a laptop:** the two rows cover about two and a half octaves at a time. Hold `Shift` with any piano letter to play it one octave higher, and use the arrow keys to move the whole range up or down.
 
 **Top and bottom of the keyboard:** on a wide screen the whole keyboard is visible, so the left and right arrows cannot move the range. Press the **up arrow** to move the piano letters up one octave (the **down arrow** moves them back), then hold `Shift` for the very top notes. With the letters moved up, `Shift` plus `I` plays C7.
+
+## Keyboard guide
+On computers, the instrument stage has a **Keys** button that opens a picture of the piano rows (or the guitar chord and fret keys) with the letters, plus the Shift, arrow and Enter shortcuts. It opens by itself the first time someone opens an instrument from the Play tab, and can be reopened any time. Esc closes it.

@@ -98,7 +98,8 @@
 
   function kbDown(e) {
     if (!PL.open) return;
-    if (e.code === "Escape") { closeStage(); return; }
+    if (e.code === "Escape") { if (kbGuideShown()) kbGuideClose(); else closeStage(); return; }
+    if (kbGuideShown()) return;
     var tag = e.target && e.target.tagName;
     if (e.ctrlKey || e.metaKey || e.altKey || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
     var onBtn = tag === "BUTTON", i;
@@ -141,10 +142,57 @@
       return;
     }
   }
+
+  /* ---------- Keyboard guide: a picture of which keys play what, opened from the keyboard button ---------- */
+  var kbGuideEl = null;
+  var KB_WH = ["C", "D", "E", "F", "G", "A", "B"], KB_BLK = [1, 1, 0, 1, 1, 1, 0];
+  function kbMini(whites, blacks, title, sub) {
+    var h = "<div class=\"kgm\"><b>" + title + "</b><small>" + sub + "</small><div class=\"kgk\" style=\"--n:" + whites.length + "\">";
+    whites.forEach(function (c, i) {
+      h += "<span class=\"kw\" style=\"left:" + (i * 100 / whites.length) + "%;width:" + (100 / whites.length) + "%\"><i>" + kbLabel(c) + "</i><em>" + KB_WH[i % 7] + "</em></span>";
+    });
+    whites.forEach(function (c, i) {
+      if (i < blacks.length && KB_BLK[i % 7]) h += "<span class=\"kb\" style=\"left:" + ((i + 1) * 100 / whites.length - 100 / whites.length * 0.3) + "%;width:" + (100 / whites.length * 0.6) + "%\"><i>" + kbLabel(blacks[i]) + "</i></span>";
+    });
+    return h + "</div></div>";
+  }
+  function kbGuideHtml() {
+    var piano = PL.mode === "piano", h = "<div class=\"kg-card\"><div class=\"kg-head\"><h3>" + (piano ? "Play the piano with your keyboard" : "Play the guitar with your keyboard") + "</h3><button class=\"tb\" id=\"kg-x\" aria-label=\"Close\">&#10005;</button></div><div class=\"kg-body\">";
+    if (piano) {
+      h += kbMini(KB_P.up, KB_P.upB, "Upper row", "Q to ] are the white keys, the number row is the black keys");
+      h += kbMini(KB_P.low, KB_P.lowB, "Lower row", "Z to / are the white keys, S D F G H J K L are the black keys");
+      h += "<ul><li>The lower row starts at the C below middle C. The upper row starts one octave higher, so the two rows overlap in the middle.</li>" +
+        "<li>Hold <kbd>Shift</kbd> with any letter to play it one octave higher.</li>" +
+        "<li><kbd>&#8592;</kbd> <kbd>&#8594;</kbd> move the visible range of the keyboard.</li>" +
+        "<li><kbd>&#8593;</kbd> <kbd>&#8595;</kbd> move the letters one octave up or down. Use <kbd>&#8593;</kbd> to reach the highest keys.</li>" +
+        "<li>Turn on <b>Key letters</b> in the options to see the letters printed on the keys.</li></ul>";
+    } else {
+      h += "<div class=\"kgg\"><b>Chords</b><small>Keys 1 to 0 play the chord buttons on the right, in order</small><div class=\"kgr\">";
+      KB_CH.forEach(function (c) { h += "<span>" + kbLabel(c) + "</span>"; });
+      h += "</div></div><div class=\"kgg\"><b>Frets</b><small>Each row is a string and each key along it is the next fret.</small>";
+      [["Q", "A", "Z"], 0].forEach(function () {});
+      KB_G.forEach(function (row, r) { h += "<div class=\"kgr\"><em>" + ["Top row", "Middle row", "Bottom row"][r] + "</em>"; row.forEach(function (c) { h += "<span>" + kbLabel(c) + "</span>"; }); h += "</div>"; });
+      h += "</div><ul><li>The three rows play three strings. Hold <kbd>Shift</kbd> to play the other three strings.</li>" +
+        "<li><kbd>Space</kbd> strums the last chord again.</li>" +
+        "<li><kbd>&#8592;</kbd> <kbd>&#8594;</kbd> move along the neck.</li></ul>";
+    }
+    h += "<ul class=\"kg-all\"><li><kbd>Enter</kbd> starts or continues a lesson. <kbd>Shift</kbd>+<kbd>Enter</kbd> plays the example. <kbd>Esc</kbd> closes the instrument.</li></ul></div></div>";
+    return h;
+  }
+  function kbGuideOpen() {
+    if (!kbGuideEl) { kbGuideEl = document.createElement("div"); kbGuideEl.className = "kg"; kbGuideEl.hidden = true; plEl.stage.appendChild(kbGuideEl);
+      kbGuideEl.addEventListener("click", function (e) { if (e.target === kbGuideEl || e.target.id === "kg-x") kbGuideClose(); }); }
+    kbGuideEl.innerHTML = kbGuideHtml(); kbGuideEl.hidden = false;
+    try { localStorage.setItem("yobeat-kbguide", "1"); } catch (e) {}
+  }
+  function kbGuideClose() { if (kbGuideEl) kbGuideEl.hidden = true; }
+  function kbGuideShown() { return !!(kbGuideEl && !kbGuideEl.hidden); }
   function buildKeys() {
     try { var ac = JSON.parse(localStorage.getItem("yobeat-acc") || "{}"); PL.big = !!ac.big; PL.lefty = !!ac.lefty; } catch (e) {}
     try { PL.kc = !!(window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches); } catch (e) { PL.kc = false; }
     if (plOpt.kc) plOpt.kc.setAttribute("aria-pressed", PL.kc ? "true" : "false");
+    var gb = document.getElementById("pl-kbg");
+    if (gb) gb.addEventListener("click", function () { if (kbGuideShown()) kbGuideClose(); else kbGuideOpen(); });
     document.addEventListener("keydown", kbDown);
     try { if (navigator.keyboard && navigator.keyboard.getLayoutMap) navigator.keyboard.getLayoutMap().then(function (mp) { kbLayout = mp; plKeysPaint(); }, function () {}); } catch (e) {}
   }
