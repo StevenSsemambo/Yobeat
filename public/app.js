@@ -27,6 +27,30 @@
   /* ---------- Audio: piano, electric piano and guitar sounds made in the browser (works offline) ---------- */
   var ctx = null, master = null, noiseBuf = null, keysBus = null, cur = null, hv = 1;
 
+  /* Real grand piano: recorded notes (Salamander Grand Piano, Alexander Holm, CC BY 3.0) every minor third, pitched to the exact key.
+     Until they have loaded, or if they cannot load, the built-in synthesized piano plays instead. */
+  var SMP = { roots: [], buf: {}, loading: false };
+  (function () {
+    var nm = ["C", "Ds", "Fs", "A"], off = [0, 3, 6, 9];
+    SMP.names = { 21: "A0" };
+    for (var o = 1; o <= 8; o++) for (var k = 0; k < 4; k++) { var m = 12 * (o + 1) + off[k]; if (m <= 108) SMP.names[m] = nm[k] + o; }
+    SMP.roots = Object.keys(SMP.names).map(Number).sort(function (a, b) { return a - b; });
+  })();
+  function smpLoad() {
+    if (SMP.loading || !ctx || !window.fetch) return;
+    SMP.loading = true;
+    SMP.roots.forEach(function (m) {
+      fetch("samples/piano/" + SMP.names[m] + ".mp3").then(function (r) { return r.ok ? r.arrayBuffer() : Promise.reject(); })
+        .then(function (ab) { return new Promise(function (ok, no) { ctx.decodeAudioData(ab, ok, no); }); })
+        .then(function (b) { SMP.buf[m] = b; }).catch(function () {});
+    });
+  }
+  function smpNear(m) {
+    var best = -1, bd = 99;
+    for (var i = 0; i < SMP.roots.length; i++) { var r = SMP.roots[i]; if (SMP.buf[r] && Math.abs(r - m) < bd) { bd = Math.abs(r - m); best = r; } }
+    return bd <= 3 ? best : -1;
+  }
+
   function initAudio() {
     if (ctx) { if (ctx.state === "suspended") ctx.resume(); return; }
     var AC = window.AudioContext || window.webkitAudioContext;
@@ -44,6 +68,7 @@
     var d = noiseBuf.getChannelData(0);
     for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     if (ctx.state === "suspended") ctx.resume();
+    smpLoad();
   }
   function setMaster(v) {
     state.master = Math.max(0.1, Math.min(1, v));
@@ -99,6 +124,19 @@
 
   var INSTR = {
     piano: function (f, t, len) {
+      var m = Math.round(69 + 12 * Math.log(f / 440) / Math.LN2), r = smpNear(m);
+      if (r < 0) { INSTR.pianoSynth(f, t, len); return; }
+      var src = ctx.createBufferSource(), g = ctx.createGain();
+      src.buffer = SMP.buf[r];
+      src.playbackRate.value = Math.pow(2, (m - r) / 12);
+      var hold = Math.min(6.5, 1.1 + len * 2.2);
+      g.gain.setValueAtTime(1, t);
+      g.gain.setValueAtTime(1, t + hold);
+      g.gain.exponentialRampToValueAtTime(0.001, t + hold + 0.6);
+      src.connect(g); g.connect(cur);
+      src.start(t); src.stop(t + hold + 0.65);
+    },
+    pianoSynth: function (f, t, len) {
       var tau = Math.max(0.7, Math.min(3.2, 3.2 - 0.55 * Math.log(f / 110) / Math.LN2));
       var dur = Math.min(3, 0.6 + len * 1.4 + tau * 0.45);
       var top = Math.min(8, Math.max(3, Math.floor(7000 / f)));
@@ -2788,7 +2826,9 @@
     b.appendChild(pgH("What is inside"));
     b.appendChild(pgList(["Eight levels for piano and eight for guitar, from first sounds to writing a song.", "Real-feel piano and guitar with lights that show where to play.", "A tutor that writes lessons for you and answers questions.", "A tuner, a metronome and a chord and scale finder.", "Offline use, so you can practise anywhere."]));
     b.appendChild(pgH("Good to know"));
-    b.appendChild(pgP("Sounds are made in your browser, so they are close to the real instrument but not a recording. The AI tutor can make mistakes. If something it says does not feel right, ask your teacher or try another source."));
+    b.appendChild(pgP("The piano uses recorded notes of a real grand piano and the other sounds are made in your browser, so they are close to the real instrument. The AI tutor can make mistakes. If something it says does not feel right, ask your teacher or try another source."));
+    b.appendChild(pgH("Credits"));
+    b.appendChild(pgP("Piano sound: Salamander Grand Piano by Alexander Holm, licensed under Creative Commons Attribution 3.0 (creativecommons.org/licenses/by/3.0). The recordings were shortened and converted for use in this app."));
   } };
 
   PG.privacy = { title: "Privacy", build: function (b) {

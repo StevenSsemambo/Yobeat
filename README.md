@@ -106,3 +106,6 @@ Play options (the "More" panel on the instrument stage) now include **Big keys**
 
 ## Keyboard guide
 On computers, the instrument stage has a **Keys** button that opens a picture of the piano rows (or the guitar chord and fret keys) with the letters, plus the Shift, arrow and Enter shortcuts. It opens by itself the first time someone opens an instrument from the Play tab, and can be reopened any time. Esc closes it.
+
+## Real grand piano sound
+The "Piano" sound plays recorded notes of a real grand piano (Salamander Grand Piano by Alexander Holm, CC BY 3.0, 30 notes shortened to 9 seconds each, about 1.9 MB in `public/samples/piano/`). Each key is pitched from the nearest recorded note. They are cached for offline use by the service worker. Until they load, or if they cannot, the built-in synthesized piano plays. The attribution is in Me > About. The E-piano and Guitar sounds are still made in the browser.

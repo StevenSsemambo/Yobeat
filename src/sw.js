@@ -1,7 +1,7 @@
 /* YoBeat service worker: the app shell is cached on first visit, so it opens and plays offline. */
 const CACHE = "yobeat-__BUILD__";
 const SHELL = ["./", "index.html", "app.js", "css/tokens.css", "css/base.css", "css/stage.css", "css/console.css", "css/learn.css", "css/look.css", "css/shell.css",
-  "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/favicon.svg"];
+  "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/favicon.svg"].concat(["A0"].concat([1,2,3,4,5,6,7].flatMap(o => ["C","Ds","Fs","A"].map(n => n + o)), ["C8"]).map(n => "samples/piano/" + n + ".mp3"));
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -73,7 +73,9 @@
     b.appendChild(pgH("What is inside"));
     b.appendChild(pgList(["Eight levels for piano and eight for guitar, from first sounds to writing a song.", "Real-feel piano and guitar with lights that show where to play.", "A tutor that writes lessons for you and answers questions.", "A tuner, a metronome and a chord and scale finder.", "Offline use, so you can practise anywhere."]));
     b.appendChild(pgH("Good to know"));
-    b.appendChild(pgP("Sounds are made in your browser, so they are close to the real instrument but not a recording. The AI tutor can make mistakes. If something it says does not feel right, ask your teacher or try another source."));
+    b.appendChild(pgP("The piano uses recorded notes of a real grand piano and the other sounds are made in your browser, so they are close to the real instrument. The AI tutor can make mistakes. If something it says does not feel right, ask your teacher or try another source."));
+    b.appendChild(pgH("Credits"));
+    b.appendChild(pgP("Piano sound: Salamander Grand Piano by Alexander Holm, licensed under Creative Commons Attribution 3.0 (creativecommons.org/licenses/by/3.0). The recordings were shortened and converted for use in this app."));
   } };
 
   PG.privacy = { title: "Privacy", build: function (b) {
