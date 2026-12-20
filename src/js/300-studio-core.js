@@ -5,7 +5,7 @@
      ===================================================================== */
   var ST = {
     proj: null, sel: null, pos: 0, playing: false, rec: false, loop: false, metro: true, count: true,
-    zoom: 48, latency: 0, monitor: false, undo: [], redo: [], dirty: false, ready: false,
+    zoom: 48, latency: 0, monitor: false, monVol: 0.8, inGain: 1, inDev: null, inKeep: false, inp: null, punch: false, punchA: null, punchB: null, preroll: 1, takeMode: "keep", undo: [], redo: [], dirty: false, ready: false,
     g: null, chans: {}, active: [], next: 0, nextT: 0, timer: 0, recState: null, abuf: {}, listeners: []
   };
   var ST_COL = ["#E8502B", "#E69210", "#D83C86", "#12998F", "#3A74E0", "#7C52DC", "#2A9A58", "#B8602C"];
@@ -147,16 +147,16 @@
   }
   function stBuildChan(c, g, tr) {
     var h = {};
-    h.in = c.createGain();
+    h.in = c.createGain(); h.pm = c.createGain();
     h.hp = c.createBiquadFilter(); h.hp.type = "highpass"; h.hp.Q.value = 0.7;
     h.lo = c.createBiquadFilter(); h.lo.type = "lowshelf"; h.lo.frequency.value = 120;
     h.mi = c.createBiquadFilter(); h.mi.type = "peaking"; h.mi.frequency.value = 1100; h.mi.Q.value = 0.9;
     h.hi = c.createBiquadFilter(); h.hi.type = "highshelf"; h.hi.frequency.value = 6500;
     h.cp = c.createDynamicsCompressor(); h.cp.knee.value = 12; h.cp.attack.value = 0.008; h.cp.release.value = 0.16;
     h.pan = c.createStereoPanner ? c.createStereoPanner() : c.createGain();
-    h.vol = c.createGain();
+    h.vol = c.createGain(); h.av = c.createGain();
     h.rs = c.createGain(); h.ds = c.createGain();
-    h.in.connect(h.hp); h.hp.connect(h.lo); h.lo.connect(h.mi); h.mi.connect(h.hi); h.hi.connect(h.cp); h.cp.connect(h.pan); h.pan.connect(h.vol);
+    h.in.connect(h.pm); h.pm.connect(h.hp); h.hp.connect(h.lo); h.lo.connect(h.mi); h.mi.connect(h.hi); h.hi.connect(h.cp); h.cp.connect(h.pan); h.pan.connect(h.av); h.av.connect(h.vol);
     h.vol.connect(g.master); h.vol.connect(h.rs); h.rs.connect(g.revIn); h.vol.connect(h.ds); h.ds.connect(g.dlyIn);
     stSetChan(h, tr, true);
     return h;
@@ -186,6 +186,7 @@
     ST.proj.tracks.forEach(function (t) { ST.chans[t.id] = stBuildChan(ctx, ST.g, t); });
     ST.g.master.gain.value = ST.proj.master;
     ST.g.dly.delayTime.value = stSpb() * 0.5;
+    stMonRefresh();
   }
   function stFx(tr) {
     if (!ST.chans[tr.id]) return;
@@ -224,21 +225,117 @@
     else if (tr.kind === "bass") stBass(n.m, t, len, 1);
     else (INSTR[ST_KINDS[tr.kind].inst] || INSTR.piano)(midiFreq(n.m), t, len);
   }
+  /* a clip plays with short fades at both ends (no clicks), longer ones you set, and takes can be muted */
+  var ST_MINFADE = 0.006;
+  function stClipEnv(clip, x) {
+    var fi = Math.max(ST_MINFADE, clip.fi || 0), fo = Math.max(ST_MINFADE, clip.fo || 0), d = clip.dur, g = 1;
+    if (fi + fo > d) { fi = fo = d / 2; }
+    if (x < fi) g = Math.sin(Math.PI / 2 * Math.max(0, x) / fi);
+    if (x > d - fo) g = Math.min(g, Math.cos(Math.PI / 2 * Math.min(1, (x - (d - fo)) / fo)));
+    return g;
+  }
   function stPlayClip(clip, when, off, ch) {
+    if (clip.mute) return null;
     var b = ST.abuf[clip.buf];
     if (!b) return null;
-    var s = ctx.createBufferSource(), g = ctx.createGain();
-    s.buffer = b; g.gain.value = clip.gain == null ? 1 : clip.gain;
-    s.connect(g); g.connect(ch.in);
-    var dur = clip.dur - off; if (dur <= 0) return null;
-    s.start(Math.max(when, 0), clip.off + off, dur);
+    var dur = clip.dur - off; if (dur <= 0.001) return null;
+    var s = ctx.createBufferSource(), g = ctx.createGain(), base = clip.gain == null ? 1 : clip.gain, t0 = Math.max(when, ctx.currentTime);
+    s.buffer = b; s.connect(g); g.connect(ch.in);
+    var fi = Math.max(ST_MINFADE, clip.fi || 0), fo = Math.max(ST_MINFADE, clip.fo || 0);
+    if (fi + fo > clip.dur) { fi = fo = clip.dur / 2; }
+    function curve(x0, x1) { var n = 24, a = new Float32Array(n); for (var i = 0; i < n; i++) a[i] = base * stClipEnv(clip, x0 + (x1 - x0) * i / (n - 1)); return a; }
+    g.gain.setValueAtTime(base * stClipEnv(clip, off), t0);
+    try {
+      if (off < fi) g.gain.setValueCurveAtTime(curve(off, fi), t0, Math.max(0.002, fi - off));
+      var foStart = clip.dur - fo;
+      if (foStart > off + 0.002) g.gain.setValueCurveAtTime(curve(foStart, clip.dur), t0 + (foStart - off), fo);
+      else if (off < clip.dur) g.gain.setValueCurveAtTime(curve(off, clip.dur), t0, Math.max(0.002, clip.dur - off));
+    } catch (e) {}
+    s.start(t0, clip.off + off, dur);
     return s;
+  }
+  /* cutting, comping and crossfading clips */
+  function stSplitClip(tr, c, beat) {
+    var at = (beat - c.start) * stSpb();
+    if (at <= 0.003 || at >= c.dur - 0.003) return null;
+    var c2 = { id: stId(), buf: c.buf, start: beat, off: c.off + at, dur: c.dur - at, gain: c.gain, mute: c.mute, fi: 0, fo: c.fo || 0, orig: c.orig };
+    c.dur = at; c.fo = 0; tr.clips.push(c2); return c2;
+  }
+  function stClipEnd(c) { return c.start + c.dur / stSpb(); }
+  /* make clip S the active take over its time range: everything else under it is cut out and muted (not deleted) */
+  function stPromote(tr, S) {
+    var a = S.start, b = stClipEnd(S), made = [];
+    tr.clips.slice().forEach(function (O) {
+      if (O === S) return;
+      var oa = O.start, ob = stClipEnd(O);
+      if (ob <= a + 1e-6 || oa >= b - 1e-6) return;
+      var mid = O;
+      if (oa < a - 1e-6) mid = stSplitClip(tr, O, a) || O;
+      if (stClipEnd(mid) > b + 1e-6) stSplitClip(tr, mid, b);
+      mid.mute = true; made.push(mid);
+    });
+    S.mute = false; return made;
+  }
+  /* overlap two neighbouring clips into a smooth crossfade */
+  function stCrossfade(tr, A) {
+    var spb = stSpb(), best = null;
+    tr.clips.forEach(function (B) {
+      if (B === A || B.mute || A.mute) return;
+      var first = B.start < A.start ? B : A, second = first === A ? B : A, ov = (stClipEnd(first) - second.start) * spb;
+      if (ov > 0.002 && (!best || ov > best.ov)) best = { first: first, second: second, ov: ov };
+    });
+    if (!best) return false;
+    best.first.fo = best.ov; best.second.fi = best.ov; return true;
   }
   function stClick(t, accent) {
     var o = ctx.createOscillator(), g = ctx.createGain();
     o.frequency.value = accent ? 1600 : 1100;
     g.gain.setValueAtTime(accent ? 0.5 : 0.32, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
     o.connect(g); g.connect(ST.g.master); o.start(t); o.stop(t + 0.06);
+  }
+
+  /* ---------- automation: volume, pan and effect sends that change over the song ---------- */
+  var ST_AUTO = {
+    vol: { n: "Volume", min: 0, max: 1.5, def: 1, fmt: function (v) { return Math.round(v * 100) + "%"; } },
+    pan: { n: "Pan", min: -1, max: 1, def: 0, fmt: function (v) { return v === 0 ? "C" : (v < 0 ? "L" : "R") + Math.round(Math.abs(v) * 100); } },
+    rev: { n: "Reverb send", min: 0, max: 1, def: 0, fmt: function (v) { return Math.round(v * 100) + "%"; } },
+    dly: { n: "Echo send", min: 0, max: 1, def: 0, fmt: function (v) { return Math.round(v * 100) + "%"; } }
+  };
+  function stAutoPts(tr, k) { return tr.auto && tr.auto[k] ? tr.auto[k] : null; }
+  function stAutoBase(tr, k) { return k === "pan" ? tr.pan : k === "rev" ? tr.fx.rev : k === "dly" ? tr.fx.dly : 1; }
+  function stAutoVal(pts, beat, def) {
+    if (!pts || !pts.length) return def;
+    if (beat <= pts[0].t) return pts[0].v;
+    for (var i = 1; i < pts.length; i++) if (beat <= pts[i].t) { var a = pts[i - 1], b = pts[i], d = b.t - a.t; return d <= 0 ? b.v : a.v + (b.v - a.v) * (beat - a.t) / d; }
+    return pts[pts.length - 1].v;
+  }
+  function stAutoParam(ch, k) { return k === "vol" ? ch.av.gain : k === "pan" ? (ch.pan.pan || null) : k === "rev" ? ch.rs.gain : ch.ds.gain; }
+  /* schedule the automation between two beats; beat a plays at audio time t0 */
+  function stAutoChunk(tr, ch, a, b, t0, spb) {
+    if (!tr.auto) return;
+    Object.keys(ST_AUTO).forEach(function (k) {
+      var pts = tr.auto[k]; if (!pts || !pts.length) return;
+      var pr = stAutoParam(ch, k); if (!pr) return;
+      pr.setValueAtTime(stAutoVal(pts, Math.max(0, a), 0), t0);
+      pts.forEach(function (q) { if (q.t > a && q.t < b) pr.linearRampToValueAtTime(q.v, t0 + (q.t - a) * spb); });
+      pr.linearRampToValueAtTime(stAutoVal(pts, b, 0), t0 + (b - a) * spb);
+    });
+  }
+  function stAutoFull(tr, ch, spb) {
+    if (!tr.auto) return;
+    Object.keys(ST_AUTO).forEach(function (k) {
+      var pts = tr.auto[k]; if (!pts || !pts.length) return;
+      var pr = stAutoParam(ch, k); if (!pr) return;
+      pr.setValueAtTime(pts[0].v, 0);
+      pts.forEach(function (q) { pr.linearRampToValueAtTime(q.v, Math.max(0.001, q.t * spb)); });
+    });
+  }
+  function stAutoAdd(tr, k, beat, v) {
+    if (!tr.auto) tr.auto = {};
+    var pts = tr.auto[k] || (tr.auto[k] = []), d = ST_AUTO[k];
+    v = Math.max(d.min, Math.min(d.max, v));
+    for (var i = 0; i < pts.length; i++) if (Math.abs(pts[i].t - beat) < 0.01) { pts[i].v = v; return pts[i]; }
+    var q = { t: Math.max(0, beat), v: v }; pts.push(q); pts.sort(function (x, y) { return x.t - y.t; }); return q;
   }
 
   /* ---------- transport: schedules notes and recordings a little ahead of time ---------- */
@@ -251,6 +348,7 @@
     var spb = stSpb(), b = a + ST_CHUNK;
     ST.proj.tracks.forEach(function (tr) {
       var ch = ST.chans[tr.id]; if (!ch) return;
+      stAutoChunk(tr, ch, a, b, t0, spb);
       if (tr.kind !== "audio") {
         tr.notes.forEach(function (n) { if (n.t >= a - 1e-6 && n.t < b - 1e-6) stPlayNote(tr, n, t0 + (n.t - a) * spb, ch); });
       } else {
@@ -274,8 +372,10 @@
       });
     });
   }
+  function stPunchOk() { return ST.punch && ST.punchA != null && ST.punchB != null && ST.punchB > ST.punchA + 1e-6; }
   function stTick() {
     if (!ST.playing) return;
+    if (ST.rec && stPunchOk() && stPosNow() >= ST.punchB + 0.05) { stStop(true); return; }
     var spb = stSpb(), end = ST.proj.bars * 4, lr = stLoopRange();
     while (ST.nextT < ctx.currentTime + 0.2) {
       if (ST.next >= 0) {
@@ -327,42 +427,86 @@
     return s && s.kind !== "audio" ? s : (a || null);
   }
   function stArmed() { return ST.proj.tracks.filter(function (t) { return t.arm; }); }
+  /* ---------- microphone input: device, level meter, trim and monitoring ---------- */
+  function stInputOpen() {
+    if (ST.inp && ST.inp.stream.active && ST.inp.ctx === ctx) return Promise.resolve(ST.inp);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error("This browser cannot use a microphone."));
+    var cons = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    if (ST.inDev) cons.deviceId = { exact: ST.inDev };
+    return navigator.mediaDevices.getUserMedia({ audio: cons }).then(function (stream) {
+      initAudio();
+      var inp = { stream: stream, ctx: ctx };
+      inp.src = ctx.createMediaStreamSource(stream);
+      inp.gain = ctx.createGain(); inp.gain.gain.value = ST.inGain;
+      inp.an = ctx.createAnalyser(); inp.an.fftSize = 1024;
+      inp.src.connect(inp.gain); inp.gain.connect(inp.an);
+      ST.inp = inp; stMonRefresh(); stEmit("input");
+      return inp;
+    });
+  }
+  function stInputClose() {
+    var inp = ST.inp; if (!inp) return;
+    try { if (inp.mon) inp.mon.disconnect(); inp.src.disconnect(); inp.gain.disconnect(); } catch (e) {}
+    inp.stream.getTracks().forEach(function (t) { t.stop(); });
+    ST.inp = null; stEmit("input");
+  }
+  function stInputDevices() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return Promise.resolve([]);
+    return navigator.mediaDevices.enumerateDevices().then(function (a) { return a.filter(function (d) { return d.kind === "audioinput"; }); });
+  }
+  function stSetInGain(v) { ST.inGain = v; if (ST.inp) ST.inp.gain.gain.value = v; }
+  /* hear yourself through the armed track's effects (wear headphones) */
+  function stMonRefresh() {
+    var inp = ST.inp; if (!inp) return;
+    try { if (inp.mon) inp.mon.disconnect(); } catch (e) {}
+    inp.mon = null;
+    if (!ST.monitor || !ST.proj) return;
+    var tr = ST.proj.tracks.filter(function (t) { return t.arm && t.kind === "audio"; })[0], ch = tr && ST.chans[tr.id];
+    if (!ch) return;
+    inp.mon = ctx.createGain(); inp.mon.gain.value = ST.monVol;
+    inp.gain.connect(inp.mon); inp.mon.connect(ch.hp);
+  }
+  function stSetMonitor(on) { ST.monitor = on; stMonRefresh(); }
+
   function stRecStart() {
     var arm = stArmed();
     if (!arm.length) return Promise.reject(new Error("Arm a track first (the red R button)."));
     stEnsure();
     var audioTr = arm.filter(function (t) { return t.kind === "audio"; })[0];
-    var go = function (stream) {
+    var go = function (inp) {
+      var spb = stSpb();
       ST.rec = true;
-      ST.recState = { track: audioTr || null, notes: {}, newNotes: [], chunks: [], stream: stream || null, t0: 0 };
-      if (stream) {
-        var src = ctx.createMediaStreamSource(stream), sp = ctx.createScriptProcessor(4096, 1, 1), z = ctx.createGain(); z.gain.value = 0;
+      ST.recState = { track: audioTr || null, notes: {}, newNotes: [], chunks: [], inp: inp || null, t0: 0 };
+      if (stPunchOk()) ST.pos = Math.max(0, ST.punchA - 4 * (ST.preroll || 0));
+      if (inp) {
+        var sp = ctx.createScriptProcessor(4096, 1, 1), z = ctx.createGain(); z.gain.value = 0;
         sp.onaudioprocess = function (e) {
           var rs = ST.recState; if (!rs || !ST.rec) return;
           rs.chunks.push({ t: e.playbackTime, d: new Float32Array(e.inputBuffer.getChannelData(0)) });
         };
-        src.connect(sp); sp.connect(z); z.connect(ctx.destination);
-        ST.recState.src = src; ST.recState.sp = sp; ST.recState.z = z;
-        if (ST.monitor && audioTr) { ST.recState.mon = ctx.createGain(); ST.recState.mon.gain.value = 1; src.connect(ST.recState.mon); }
+        inp.gain.connect(sp); sp.connect(z); z.connect(ctx.destination);
+        ST.recState.sp = sp; ST.recState.z = z;
       }
       stPlay(ST.pos, true);
       ST.recState.startBeat = ST.startBeat;
-      ST.recState.t0 = ST.nextT + (ST.count ? 4 * stSpb() : 0);
-      if (ST.count) ST.recState.t0 = ST.nextT + 4 * stSpb();
-      else ST.recState.t0 = ST.nextT;
-      if (ST.recState.mon && ST.chans[audioTr.id]) ST.recState.mon.connect(ST.chans[audioTr.id].in);
+      ST.recState.t0 = ST.count ? ST.nextT + 4 * spb : ST.nextT;
+      if (audioTr && ST.chans[audioTr.id]) {
+        /* the old take under the one being recorded is silenced (the whole track, or only between punch in and out) */
+        var pm = ST.chans[audioTr.id].pm.gain, t0 = ST.recState.t0;
+        if (stPunchOk()) { pm.setValueAtTime(1, 0); pm.setValueAtTime(0, t0 + (ST.punchA - ST.startBeat) * spb); pm.setValueAtTime(1, t0 + (ST.punchB - ST.startBeat) * spb); }
+        else pm.value = 0;
+      }
+      stMonRefresh();
       stEmit("transport");
     };
-    if (audioTr) {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error("This browser cannot use a microphone."));
-      return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }).then(go);
-    }
+    if (audioTr) return stInputOpen().then(go);
     go(null); return Promise.resolve();
   }
   function stRecNote(m, vel, down) {
     var rs = ST.recState; if (!ST.rec || !rs || !ST.playing) return;
     var beat = stPosNow();
     if (beat < rs.startBeat) return;
+    if (stPunchOk() && down && (beat < ST.punchA || beat >= ST.punchB)) return;
     var tr = stArmed().filter(function (t) { return t.kind !== "audio"; })[0]; if (!tr) return;
     if (down) rs.notes[m] = { m: m, t: beat, v: vel, tr: tr };
     else if (rs.notes[m]) { var n = rs.notes[m]; delete rs.notes[m]; rs.newNotes.push({ tr: n.tr, n: { id: stId(), m: n.m, t: n.t, d: Math.max(0.0625, beat - n.t), v: n.v } }); }
@@ -373,10 +517,10 @@
     Object.keys(rs.notes).forEach(function (k) { var n = rs.notes[k]; rs.newNotes.push({ tr: n.tr, n: { id: stId(), m: n.m, t: n.t, d: Math.max(0.0625, endBeat - n.t), v: n.v } }); });
     var changed = false;
     if (rs.newNotes.length || (rs.track && rs.chunks.length)) stPush();
-    rs.newNotes.forEach(function (x) { x.tr.notes.push(x.n); changed = true; });
-    if (rs.stream) {
-      try { rs.sp.disconnect(); rs.src.disconnect(); rs.z.disconnect(); } catch (e) {}
-      rs.stream.getTracks().forEach(function (t) { t.stop(); });
+    rs.newNotes.forEach(function (x) { if (stPunchOk()) x.n.d = Math.max(0.0625, Math.min(x.n.d, ST.punchB - x.n.t)); x.tr.notes.push(x.n); changed = true; });
+    if (rs.inp) {
+      try { rs.sp.disconnect(); rs.z.disconnect(); } catch (e) {}
+      if (!ST.inKeep) stInputClose();
       if (rs.track && rs.chunks.length) {
         var sr = ctx.sampleRate, total = 0; rs.chunks.forEach(function (c) { total += c.d.length; });
         var all = new Float32Array(total), o = 0; rs.chunks.forEach(function (c) { all.set(c.d, o); o += c.d.length; });
@@ -386,8 +530,15 @@
         if (take.length > sr * 0.05) {
           var b = ctx.createBuffer(1, take.length, sr); b.getChannelData(0).set(take);
           var id = stId(); ST.abuf[id] = b;
-          rs.track.clips.push({ id: stId(), buf: id, start: rs.startBeat, off: 0, dur: b.duration, gain: 1 });
-          changed = true;
+          var cs = rs.startBeat, off = 0, dur = b.duration;
+          if (stPunchOk()) { off = Math.max(0, (ST.punchA - rs.startBeat) * spb); cs = Math.max(ST.punchA, rs.startBeat); dur = Math.min(b.duration - off, (ST.punchB - cs) * spb); }
+          if (dur > 0.03) {
+            var clip = { id: stId(), buf: id, start: cs, off: off, dur: dur, gain: 1, fi: 0, fo: 0 };
+            rs.track.clips.push(clip);
+            var cut = stPromote(rs.track, clip);
+            if (ST.takeMode === "replace") cut.forEach(function (m) { rs.track.clips.splice(rs.track.clips.indexOf(m), 1); });
+            changed = true;
+          }
         }
       }
     }
@@ -548,7 +699,8 @@
     });
   }
   function stReplaceBuf(clip, nb) {
-    var id = stId(); ST.abuf[id] = nb; clip.buf = id; clip.off = 0; clip.dur = nb.duration;
+    var old = ST.abuf[clip.buf], id = stId(); ST.abuf[id] = nb; clip.buf = id;
+    if (!old || old.length !== nb.length) { clip.off = 0; clip.dur = nb.duration; }
   }
 
   /* ---------- exporting: render the whole song faster than real time and save a WAV ---------- */
@@ -579,6 +731,7 @@
         var ch = chans[t.id];
         t.notes.forEach(function (n) { stPlayNote(t, n, n.t * spb, ch); });
         t.clips.forEach(function (c) { stPlayClip(c, c.start * spb, 0, ch); });
+        stAutoFull(t, ch, spb);
       });
     } finally { ctx = real; cur = realCur; ST.g = realG; ST.chans = realChans; }
     return off.startRendering();

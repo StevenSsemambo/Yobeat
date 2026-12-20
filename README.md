@@ -133,4 +133,11 @@ A separate app inside the app: Play tab > **Studio**. It opens full screen and d
 - **Songs** are saved on the device (IndexedDB), with undo/redo. **Export** to WAV (offline render) or MIDI.
 - Computer keys: Space play/stop, Home rewind, Ctrl+Z / Ctrl+Y, Delete; Z..M and Q..U rows play the selected track, Up/Down change octave.
 
+**Studio stage 1 (recording and editing)**
+- **Trim** a clip by dragging its edges; **fades** by dragging the white dots (or the sliders); **Crossfade with neighbour** for overlapping clips. Clips always have tiny fades so edits never click.
+- **Takes and comping:** recording over a clip keeps the old take underneath (muted, shown in a lower lane). *Use this take* / *Make active over this range* choose the best parts; *Remove muted takes* cleans up. Nothing is deleted unless you ask.
+- **Punch in/out:** Punch button, Alt + drag on the ruler or the Record tab. Recording starts a bar early (lead-in), records only between In and Out, then stops by itself.
+- **Record tab:** choose the microphone, live level meter with clip warning, input gain, "hear myself" monitoring through the track effects, timing fix.
+- **Automate tab:** draw volume, pan, reverb-send and echo-send curves per track (also included in WAV export); "Write with fader" records fader moves while the song plays.
+
 Limits: recording needs microphone permission; Bluetooth headphones add delay (use wired); auto-tune suits one clear voice and is a basic pitch corrector, not a commercial plugin.
