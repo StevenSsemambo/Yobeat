@@ -125,9 +125,24 @@
   function stRedo() { if (!ST.redo.length) return; ST.undo.push(stSnap()); stRestore(ST.redo.pop()); }
 
   /* ---------- the mixing graph: every track has EQ, compressor, pan, volume and sends ---------- */
-  function stImpulse(c) {
-    var len = Math.floor(c.sampleRate * 2.4), b = c.createBuffer(2, len, c.sampleRate);
-    for (var ch = 0; ch < 2; ch++) { var d = b.getChannelData(ch); for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6); }
+  var ST_ROOMS = {
+    room: { n: "Room", d: 0.7, k: 2.2, damp: 2.2, pre: 0.004 }, plate: { n: "Plate", d: 1.7, k: 2.0, damp: 0.7, pre: 0.01 },
+    hall: { n: "Hall", d: 2.6, k: 2.6, damp: 1.6, pre: 0.02 }, cathedral: { n: "Cathedral", d: 5.2, k: 2.2, damp: 1.2, pre: 0.04 }
+  };
+  function stMfx() {
+    var p = ST.proj; if (!p.mfx) p.mfx = { eq: [0, 0, 0], comp: 0, ceil: -3, room: "hall", size: 1, fb: 0.38 };
+    return p.mfx;
+  }
+  function stBuses() { var p = ST.proj; if (!p.buses) p.buses = []; return p.buses; }
+  function stImpulse(c, room, size) {
+    var r = ST_ROOMS[room] || ST_ROOMS.hall, sr = c.sampleRate, len = Math.floor(sr * r.d * (size || 1)), pre = Math.floor(sr * r.pre), b = c.createBuffer(2, len + pre, sr);
+    for (var ch = 0; ch < 2; ch++) {
+      var d = b.getChannelData(ch), y = 0;
+      for (var i = 0; i < len; i++) {
+        var x = (Math.random() * 2 - 1) * Math.pow(1 - i / len, r.k), a = Math.max(0.04, 1 - r.damp * i / len * 0.9);
+        y += a * (x - y); d[pre + i] = y * (1 + r.damp * 0.15);
+      }
+    }
     return b;
   }
   function stBuildMaster(c, dest) {
@@ -135,17 +150,38 @@
     g.master = c.createGain(); g.master.gain.value = ST.proj.master;
     g.lim = c.createDynamicsCompressor(); g.lim.threshold.value = -3; g.lim.knee.value = 0; g.lim.ratio.value = 20; g.lim.attack.value = 0.003; g.lim.release.value = 0.1;
     g.an = c.createAnalyser(); g.an.fftSize = 1024;
-    g.master.connect(g.lim); g.lim.connect(g.an); g.an.connect(dest);
-    g.rev = c.createConvolver(); g.rev.buffer = stImpulse(c);
+    g.mlo = c.createBiquadFilter(); g.mlo.type = "lowshelf"; g.mlo.frequency.value = 120;
+    g.mmi = c.createBiquadFilter(); g.mmi.type = "peaking"; g.mmi.frequency.value = 1200; g.mmi.Q.value = 0.8;
+    g.mhi = c.createBiquadFilter(); g.mhi.type = "highshelf"; g.mhi.frequency.value = 7000;
+    g.mcp = c.createDynamicsCompressor(); g.mcp.knee.value = 18; g.mcp.attack.value = 0.03; g.mcp.release.value = 0.25;
+    g.master.connect(g.mlo); g.mlo.connect(g.mmi); g.mmi.connect(g.mhi); g.mhi.connect(g.mcp); g.mcp.connect(g.lim);
+    /* final safety clipper: nothing can go above the ceiling, even a fast peak the limiter missed */
+    g.cin = c.createGain(); g.clip = c.createWaveShaper(); g.cout = c.createGain();
+    var cv = new Float32Array(4096); for (var ci = 0; ci < cv.length; ci++) { var cx = ci * 2 / (cv.length - 1) - 1, ax = Math.abs(cx); cv[ci] = (ax < 0.85 ? ax : 0.85 + 0.15 * Math.tanh((ax - 0.85) / 0.15)) * (cx < 0 ? -1 : 1); }
+    g.clip.curve = cv; g.clip.oversample = "2x";
+    g.lim.connect(g.cin); g.cin.connect(g.clip); g.clip.connect(g.cout); g.cout.connect(g.an); g.an.connect(dest);
+    g.rev = c.createConvolver(); g.revKey = "";
     g.revIn = c.createGain(); g.revOut = c.createGain(); g.revOut.gain.value = 0.9;
     g.revIn.connect(g.rev); g.rev.connect(g.revOut); g.revOut.connect(g.master);
     g.dly = c.createDelay(2); g.dly.delayTime.value = stSpb() * 0.5;
     g.dlyFb = c.createGain(); g.dlyFb.gain.value = 0.38; g.dlyLp = c.createBiquadFilter(); g.dlyLp.type = "lowpass"; g.dlyLp.frequency.value = 3200;
     g.dlyIn = c.createGain(); g.dlyOut = c.createGain(); g.dlyOut.gain.value = 0.8;
     g.dlyIn.connect(g.dly); g.dly.connect(g.dlyLp); g.dlyLp.connect(g.dlyFb); g.dlyFb.connect(g.dly); g.dlyLp.connect(g.dlyOut); g.dlyOut.connect(g.master);
+    stMasterSet(g);
     return g;
   }
-  function stBuildChan(c, g, tr) {
+  /* master section: 3-band EQ, glue compressor, limiter ceiling, reverb room and echo repeats */
+  function stMasterSet(g) {
+    var m = stMfx();
+    g.master.gain.value = ST.proj.master;
+    g.mlo.gain.value = m.eq[0]; g.mmi.gain.value = m.eq[1]; g.mhi.gain.value = m.eq[2];
+    g.mcp.threshold.value = -4 - 26 * m.comp; g.mcp.ratio.value = 1 + 3.5 * m.comp;
+    g.lim.threshold.value = m.ceil - 1; var cl = Math.pow(10, m.ceil / 20); g.cin.gain.value = 1 / cl; g.cout.gain.value = cl;
+    g.dlyFb.gain.value = m.fb;
+    var key = m.room + ":" + m.size;
+    if (g.revKey !== key) { g.rev.buffer = stImpulse(g.c, m.room, m.size); g.revKey = key; }
+  }
+  function stBuildChan(c, g, tr, chans) {
     var h = {};
     h.in = c.createGain(); h.pm = c.createGain();
     h.hp = c.createBiquadFilter(); h.hp.type = "highpass"; h.hp.Q.value = 0.7;
@@ -156,14 +192,125 @@
     h.pan = c.createStereoPanner ? c.createStereoPanner() : c.createGain();
     h.vol = c.createGain(); h.av = c.createGain();
     h.rs = c.createGain(); h.ds = c.createGain();
-    h.in.connect(h.pm); h.pm.connect(h.hp); h.hp.connect(h.lo); h.lo.connect(h.mi); h.mi.connect(h.hi); h.hi.connect(h.cp); h.cp.connect(h.pan); h.pan.connect(h.av); h.av.connect(h.vol);
-    h.vol.connect(g.master); h.vol.connect(h.rs); h.rs.connect(g.revIn); h.vol.connect(h.ds); h.ds.connect(g.dlyIn);
+    h.in.connect(h.pm); h.pm.connect(h.hp); h.hp.connect(h.lo); h.lo.connect(h.mi); h.mi.connect(h.hi); h.hi.connect(h.cp); h.ins = c.createGain(); h.inso = c.createGain(); h.insNodes = []; h.cp.connect(h.ins); h.inso.connect(h.pan); h.pan.connect(h.av); h.av.connect(h.vol);
+    h.rs.connect(g.revIn); h.ds.connect(g.dlyIn);
+    stWireOut(h, g, tr, chans);
+    stBuildIns(c, h, tr.fx.ins);
     stSetChan(h, tr, true);
     return h;
   }
+  /* ---------- insert effects: a chain per track, group bus or master send ---------- */
+  function stLfo(c, rate, type) { var o = c.createOscillator(); o.type = type || "sine"; o.frequency.value = rate; o.start(); return o; }
+  function stCurve(k) { var n = 2048, a = new Float32Array(n); for (var i = 0; i < n; i++) { var x = i * 2 / (n - 1) - 1; a[i] = Math.tanh(k * x) / Math.tanh(k); } return a; }
+  var ST_FX = {
+    eq4: { n: "Parametric EQ", def: { lf: 120, lg: 0, af: 400, ag: 0, bf: 2500, bg: 0, hf: 8000, hg: 0 },
+      params: [["lf", "Low freq", 40, 400, 5, "Hz"], ["lg", "Low gain", -15, 15, 0.5, "dB"], ["af", "Mid 1 freq", 150, 1500, 10, "Hz"], ["ag", "Mid 1 gain", -15, 15, 0.5, "dB"], ["bf", "Mid 2 freq", 800, 6000, 50, "Hz"], ["bg", "Mid 2 gain", -15, 15, 0.5, "dB"], ["hf", "High freq", 3000, 16000, 100, "Hz"], ["hg", "High gain", -15, 15, 0.5, "dB"]],
+      build: function (c) {
+        var lo = c.createBiquadFilter(), a = c.createBiquadFilter(), b = c.createBiquadFilter(), hi = c.createBiquadFilter();
+        lo.type = "lowshelf"; a.type = "peaking"; b.type = "peaking"; hi.type = "highshelf"; a.Q.value = 1.1; b.Q.value = 1.1;
+        lo.connect(a); a.connect(b); b.connect(hi);
+        return { in: lo, out: hi, set: function (p) { lo.frequency.value = p.lf; lo.gain.value = p.lg; a.frequency.value = p.af; a.gain.value = p.ag; b.frequency.value = p.bf; b.gain.value = p.bg; hi.frequency.value = p.hf; hi.gain.value = p.hg; } };
+      } },
+    comp2: { n: "Compressor", def: { th: -24, ratio: 4, at: 10, rl: 160, mk: 4 },
+      params: [["th", "Threshold", -60, 0, 1, "dB"], ["ratio", "Ratio", 1, 20, 0.5, "x"], ["at", "Attack", 1, 100, 1, "ms"], ["rl", "Release", 20, 800, 10, "ms"], ["mk", "Make-up gain", 0, 18, 0.5, "dB"]],
+      build: function (c) {
+        var k = c.createDynamicsCompressor(), g = c.createGain(); k.knee.value = 8; k.connect(g);
+        return { in: k, out: g, set: function (p) { k.threshold.value = p.th; k.ratio.value = p.ratio; k.attack.value = p.at / 1000; k.release.value = p.rl / 1000; g.gain.value = Math.pow(10, p.mk / 20); } };
+      } },
+    deesser: { n: "De-esser", def: { f: 6500, amt: 0.6 },
+      params: [["f", "Sibilance freq", 4000, 10000, 100, "Hz"], ["amt", "Amount", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), l1 = c.createBiquadFilter(), l2 = c.createBiquadFilter(), h1 = c.createBiquadFilter(), h2 = c.createBiquadFilter(), k = c.createDynamicsCompressor();
+        l1.type = l2.type = "lowpass"; h1.type = h2.type = "highpass"; l1.Q.value = l2.Q.value = h1.Q.value = h2.Q.value = 0.7071;
+        k.knee.value = 6; k.attack.value = 0.001; k.release.value = 0.06;
+        i.connect(l1); l1.connect(l2); l2.connect(o); i.connect(h1); h1.connect(h2); h2.connect(k); k.connect(o);
+        return { in: i, out: o, set: function (p) { [l1, l2, h1, h2].forEach(function (f) { f.frequency.value = p.f; }); k.threshold.value = -16 - 30 * p.amt; k.ratio.value = 2 + 10 * p.amt; } };
+      } },
+    chorus: { n: "Chorus", def: { rate: 0.8, depth: 0.5, mix: 0.5 },
+      params: [["rate", "Speed", 0.1, 6, 0.1, "Hz"], ["depth", "Depth", 0, 1, 0.05, "%"], ["mix", "Mix", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), wet = c.createGain(), d1 = c.createDelay(0.1), d2 = c.createDelay(0.1), l1 = stLfo(c, 0.8), l2 = stLfo(c, 0.9), g1 = c.createGain(), g2 = c.createGain();
+        d1.delayTime.value = 0.018; d2.delayTime.value = 0.027; l1.connect(g1); g1.connect(d1.delayTime); l2.connect(g2); g2.connect(d2.delayTime);
+        i.connect(dry); dry.connect(o); i.connect(d1); i.connect(d2); d1.connect(wet); d2.connect(wet); wet.connect(o);
+        return { in: i, out: o, stop: function () { l1.stop(); l2.stop(); }, set: function (p) { l1.frequency.value = p.rate; l2.frequency.value = p.rate * 1.13; g1.gain.value = g2.gain.value = p.depth * 0.006; wet.gain.value = p.mix * 0.8; dry.gain.value = 1 - p.mix * 0.3; } };
+      } },
+    flanger: { n: "Flanger", def: { rate: 0.25, depth: 0.7, fb: 0.5, mix: 0.5 },
+      params: [["rate", "Speed", 0.05, 5, 0.05, "Hz"], ["depth", "Depth", 0, 1, 0.05, "%"], ["fb", "Feedback", 0, 0.9, 0.05, "%"], ["mix", "Mix", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), wet = c.createGain(), d = c.createDelay(0.05), fb = c.createGain(), l = stLfo(c, 0.25), lg = c.createGain();
+        d.delayTime.value = 0.004; l.connect(lg); lg.connect(d.delayTime); i.connect(dry); dry.connect(o); i.connect(d); d.connect(wet); wet.connect(o); d.connect(fb); fb.connect(d);
+        return { in: i, out: o, stop: function () { l.stop(); }, set: function (p) { l.frequency.value = p.rate; lg.gain.value = p.depth * 0.003; fb.gain.value = p.fb; wet.gain.value = p.mix; } };
+      } },
+    phaser: { n: "Phaser", def: { rate: 0.4, depth: 0.7, mix: 0.6 },
+      params: [["rate", "Speed", 0.05, 5, 0.05, "Hz"], ["depth", "Depth", 0, 1, 0.05, "%"], ["mix", "Mix", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), wet = c.createGain(), l = stLfo(c, 0.4), lg = c.createGain(), prev = i, fs = [];
+        for (var k = 0; k < 4; k++) { var f = c.createBiquadFilter(); f.type = "allpass"; f.frequency.value = 700 + k * 350; f.Q.value = 0.8; lg.connect(f.detune); prev.connect(f); prev = f; fs.push(f); }
+        l.connect(lg); i.connect(dry); dry.connect(o); prev.connect(wet); wet.connect(o);
+        return { in: i, out: o, stop: function () { l.stop(); }, set: function (p) { l.frequency.value = p.rate; lg.gain.value = p.depth * 1600; wet.gain.value = p.mix; dry.gain.value = 1; } };
+      } },
+    drive: { n: "Distortion", def: { drive: 0.4, tone: 6000, mix: 1, lvl: -4 },
+      params: [["drive", "Drive", 0, 1, 0.05, "%"], ["tone", "Tone", 800, 12000, 100, "Hz"], ["mix", "Mix", 0, 1, 0.05, "%"], ["lvl", "Level", -18, 6, 0.5, "dB"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), pre = c.createGain(), ws = c.createWaveShaper(), lp = c.createBiquadFilter(), wet = c.createGain();
+        ws.oversample = "4x"; lp.type = "lowpass"; lp.Q.value = 0.7;
+        i.connect(dry); dry.connect(o); i.connect(pre); pre.connect(ws); ws.connect(lp); lp.connect(wet); wet.connect(o);
+        return { in: i, out: o, set: function (p) { var k = 1 + p.drive * 24; ws.curve = stCurve(k); pre.gain.value = 1 + p.drive * 3; lp.frequency.value = p.tone; wet.gain.value = p.mix * Math.pow(10, p.lvl / 20) * 0.7; dry.gain.value = 1 - p.mix; } };
+      } },
+    trem: { n: "Tremolo", def: { rate: 5, depth: 0.6 },
+      params: [["rate", "Speed", 0.5, 15, 0.1, "Hz"], ["depth", "Depth", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var g = c.createGain(), l = stLfo(c, 5), lg = c.createGain(); l.connect(lg); lg.connect(g.gain);
+        return { in: g, out: g, stop: function () { l.stop(); }, set: function (p) { l.frequency.value = p.rate; g.gain.value = 1 - p.depth / 2; lg.gain.value = p.depth / 2; } };
+      } },
+    wide: { n: "Stereo widener", def: { ms: 14, mix: 0.6 },
+      params: [["ms", "Width", 1, 30, 1, "ms"], ["mix", "Mix", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), wide = c.createGain(), m = c.createChannelMerger(2), d = c.createDelay(0.05), dl = c.createGain(), dr = c.createGain();
+        dl.channelCount = 1; dl.channelCountMode = "explicit"; dr.channelCount = 1; dr.channelCountMode = "explicit";
+        i.connect(dry); dry.connect(o); i.connect(dl); i.connect(d); d.connect(dr); dl.connect(m, 0, 0); dr.connect(m, 0, 1); m.connect(wide); wide.connect(o);
+        return { in: i, out: o, set: function (p) { d.delayTime.value = p.ms / 1000; wide.gain.value = p.mix; dry.gain.value = 1 - p.mix; } };
+      } }
+  };
+  var ST_CHAINS = {
+    "Vocal polish": [["deesser", { f: 6500, amt: 0.5 }], ["comp2", { th: -22, ratio: 3, at: 12, rl: 180, mk: 4 }], ["eq4", { hg: 2.5, hf: 10000, lg: -2, lf: 100 }]],
+    "Guitar crunch": [["drive", { drive: 0.5, tone: 4500, mix: 1, lvl: -5 }], ["chorus", { rate: 0.7, depth: 0.35, mix: 0.3 }]],
+    "Dreamy keys": [["chorus", { rate: 0.5, depth: 0.7, mix: 0.6 }], ["phaser", { rate: 0.25, depth: 0.5, mix: 0.4 }]],
+    "Telephone": [["eq4", { lg: -15, lf: 400, hg: -15, hf: 3400, ag: 5, af: 1200 }], ["drive", { drive: 0.25, tone: 3000, mix: 0.6, lvl: -2 }]]
+  };
+  function stFxVals(e) { var d = ST_FX[e.type]; return Object.assign({}, d.def, e.p || {}); }
+  function stDropIns(h) {
+    if (!h) return;
+    try { h.ins.disconnect(); } catch (e) {}
+    (h.insNodes || []).forEach(function (x) { if (x.n.stop) { try { x.n.stop(); } catch (e) {} } try { x.n.out.disconnect(); } catch (e) {} });
+    h.insNodes = [];
+  }
+  function stBuildIns(c, h, list) {
+    stDropIns(h); var prev = h.ins;
+    (list || []).forEach(function (e) {
+      var d = ST_FX[e.type]; if (!d || e.on === false) return;
+      var n = d.build(c); n.set(stFxVals(e)); prev.connect(n.in); prev = n.out; h.insNodes.push({ id: e.id, n: n });
+    });
+    prev.connect(h.inso);
+  }
+  function stInsRewire(tr) { var h = ST.chans[tr.id]; if (h) stBuildIns(ctx, h, tr.fx.ins); }
+  function stInsSet(tr, e) { var h = ST.chans[tr.id]; if (!h) return; var x = h.insNodes.filter(function (n) { return n.id === e.id; })[0]; if (x) x.n.set(stFxVals(e)); }
+  function stAddIns(tr, type, vals) { var e = { id: stId(), type: type, on: true, p: Object.assign({}, vals || {}) }; if (!tr.fx.ins) tr.fx.ins = []; tr.fx.ins.push(e); return e; }
+  function stMeasure(buf) {
+    var pk = 0, sum = 0, n = 0;
+    for (var c = 0; c < buf.numberOfChannels; c++) { var d = buf.getChannelData(c); for (var i = 0; i < d.length; i++) { var v = Math.abs(d[i]); if (v > pk) pk = v; sum += v * v; n++; } }
+    return { peak: 20 * Math.log10(pk || 1e-6), rms: 10 * Math.log10(sum / Math.max(1, n) || 1e-12) };
+  }
+
+  function stWireOut(h, g, tr, chans) {
+    try { h.vol.disconnect(); } catch (e) {}
+    var bus = tr.out && chans && chans[tr.out];
+    h.vol.connect(bus ? bus.in : g.master); h.vol.connect(h.rs); h.vol.connect(h.ds);
+  }
+  function stReroute(tr) { var h = ST.chans[tr.id]; if (h && ST.g) stWireOut(h, ST.g, tr, ST.chans); }
   function stAnySolo() { return ST.proj.tracks.some(function (t) { return t.solo; }); }
   function stSetChan(h, tr, now) {
-    var f = tr.fx, any = stAnySolo(), audible = !tr.mute && (!any || tr.solo);
+    var f = tr.fx, any = stAnySolo(), audible = !tr.mute && (tr.kind === "bus" || !any || tr.solo);
     h.hp.frequency.value = Math.max(20, f.hp || 20);
     h.lo.gain.value = f.eq[0]; h.mi.gain.value = f.eq[1]; h.hi.gain.value = f.eq[2];
     h.cp.threshold.value = -6 - 34 * f.comp; h.cp.ratio.value = 1 + 9 * f.comp;
@@ -181,19 +328,20 @@
   function stRebuild() {
     if (!ctx || !ST.proj) return;
     stEnsure();
-    Object.keys(ST.chans).forEach(function (k) { try { ST.chans[k].vol.disconnect(); ST.chans[k].in.disconnect(); } catch (e) {} });
+    Object.keys(ST.chans).forEach(function (k) { try { stDropIns(ST.chans[k]); ST.chans[k].vol.disconnect(); ST.chans[k].in.disconnect(); } catch (e) {} });
     ST.chans = {};
-    ST.proj.tracks.forEach(function (t) { ST.chans[t.id] = stBuildChan(ctx, ST.g, t); });
-    ST.g.master.gain.value = ST.proj.master;
+    stBuses().forEach(function (b) { ST.chans[b.id] = stBuildChan(ctx, ST.g, b, ST.chans); });
+    ST.proj.tracks.forEach(function (t) { ST.chans[t.id] = stBuildChan(ctx, ST.g, t, ST.chans); });
+    stMasterSet(ST.g);
     ST.g.dly.delayTime.value = stSpb() * 0.5;
     stMonRefresh();
   }
   function stFx(tr) {
     if (!ST.chans[tr.id]) return;
     stSetChan(ST.chans[tr.id], tr);
-    if (ST.g) { ST.g.dly.delayTime.value = stSpb() * (tr.fx.dlyT || 0.5); ST.g.master.gain.value = ST.proj.master; }
+    if (ST.g) { ST.g.dly.delayTime.value = stSpb() * (tr.fx.dlyT || 0.5); stMasterSet(ST.g); }
   }
-  function stFxAll() { ST.proj.tracks.forEach(stFx); }
+  function stFxAll() { stBuses().forEach(stFx); ST.proj.tracks.forEach(stFx); }
 
   /* ---------- sounds: instruments, bass and drums all play into a track's input ---------- */
   function stBass(m, t, len, vel) {
@@ -726,7 +874,8 @@
     try {
       var g = stBuildMaster(off, off.destination), chans = {};
       ST.g = g;
-      p.tracks.forEach(function (t) { chans[t.id] = stBuildChan(off, g, t); });
+      stBuses().forEach(function (b) { chans[b.id] = stBuildChan(off, g, b, chans); });
+      p.tracks.forEach(function (t) { chans[t.id] = stBuildChan(off, g, t, chans); });
       p.tracks.forEach(function (t) {
         var ch = chans[t.id];
         t.notes.forEach(function (n) { stPlayNote(t, n, n.t * spb, ch); });

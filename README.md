@@ -140,4 +140,9 @@ A separate app inside the app: Play tab > **Studio**. It opens full screen and d
 - **Record tab:** choose the microphone, live level meter with clip warning, input gain, "hear myself" monitoring through the track effects, timing fix.
 - **Automate tab:** draw volume, pan, reverb-send and echo-send curves per track (also included in WAV export); "Write with fader" records fader moves while the song plays.
 
+**Studio stage 2 (mixing and effects)**
+- **Effects chain** on every track and group (drag order with the arrows, switch each on/off): parametric EQ, compressor, de-esser, chorus, flanger, phaser, distortion, tremolo and stereo widener, plus ready-made chains (Vocal polish, Guitar crunch, Dreamy keys, Telephone).
+- **Group buses:** send several tracks into one shared channel with its own volume, pan, effects and sends (Mixer tab > + Group bus, then pick *Out* on each track).
+- **Master section:** 3-band EQ, glue compressor, limiter with a hard ceiling, echo repeats, four reverb rooms (room, plate, hall, cathedral) and size, mastering presets, and **Measure my song** (peak and average level).
+
 Limits: recording needs microphone permission; Bluetooth headphones add delay (use wired); auto-tune suits one clear voice and is a basic pitch corrector, not a commercial plugin.

@@ -4786,9 +4786,24 @@
   function stRedo() { if (!ST.redo.length) return; ST.undo.push(stSnap()); stRestore(ST.redo.pop()); }
 
   /* ---------- the mixing graph: every track has EQ, compressor, pan, volume and sends ---------- */
-  function stImpulse(c) {
-    var len = Math.floor(c.sampleRate * 2.4), b = c.createBuffer(2, len, c.sampleRate);
-    for (var ch = 0; ch < 2; ch++) { var d = b.getChannelData(ch); for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6); }
+  var ST_ROOMS = {
+    room: { n: "Room", d: 0.7, k: 2.2, damp: 2.2, pre: 0.004 }, plate: { n: "Plate", d: 1.7, k: 2.0, damp: 0.7, pre: 0.01 },
+    hall: { n: "Hall", d: 2.6, k: 2.6, damp: 1.6, pre: 0.02 }, cathedral: { n: "Cathedral", d: 5.2, k: 2.2, damp: 1.2, pre: 0.04 }
+  };
+  function stMfx() {
+    var p = ST.proj; if (!p.mfx) p.mfx = { eq: [0, 0, 0], comp: 0, ceil: -3, room: "hall", size: 1, fb: 0.38 };
+    return p.mfx;
+  }
+  function stBuses() { var p = ST.proj; if (!p.buses) p.buses = []; return p.buses; }
+  function stImpulse(c, room, size) {
+    var r = ST_ROOMS[room] || ST_ROOMS.hall, sr = c.sampleRate, len = Math.floor(sr * r.d * (size || 1)), pre = Math.floor(sr * r.pre), b = c.createBuffer(2, len + pre, sr);
+    for (var ch = 0; ch < 2; ch++) {
+      var d = b.getChannelData(ch), y = 0;
+      for (var i = 0; i < len; i++) {
+        var x = (Math.random() * 2 - 1) * Math.pow(1 - i / len, r.k), a = Math.max(0.04, 1 - r.damp * i / len * 0.9);
+        y += a * (x - y); d[pre + i] = y * (1 + r.damp * 0.15);
+      }
+    }
     return b;
   }
   function stBuildMaster(c, dest) {
@@ -4796,17 +4811,38 @@
     g.master = c.createGain(); g.master.gain.value = ST.proj.master;
     g.lim = c.createDynamicsCompressor(); g.lim.threshold.value = -3; g.lim.knee.value = 0; g.lim.ratio.value = 20; g.lim.attack.value = 0.003; g.lim.release.value = 0.1;
     g.an = c.createAnalyser(); g.an.fftSize = 1024;
-    g.master.connect(g.lim); g.lim.connect(g.an); g.an.connect(dest);
-    g.rev = c.createConvolver(); g.rev.buffer = stImpulse(c);
+    g.mlo = c.createBiquadFilter(); g.mlo.type = "lowshelf"; g.mlo.frequency.value = 120;
+    g.mmi = c.createBiquadFilter(); g.mmi.type = "peaking"; g.mmi.frequency.value = 1200; g.mmi.Q.value = 0.8;
+    g.mhi = c.createBiquadFilter(); g.mhi.type = "highshelf"; g.mhi.frequency.value = 7000;
+    g.mcp = c.createDynamicsCompressor(); g.mcp.knee.value = 18; g.mcp.attack.value = 0.03; g.mcp.release.value = 0.25;
+    g.master.connect(g.mlo); g.mlo.connect(g.mmi); g.mmi.connect(g.mhi); g.mhi.connect(g.mcp); g.mcp.connect(g.lim);
+    /* final safety clipper: nothing can go above the ceiling, even a fast peak the limiter missed */
+    g.cin = c.createGain(); g.clip = c.createWaveShaper(); g.cout = c.createGain();
+    var cv = new Float32Array(4096); for (var ci = 0; ci < cv.length; ci++) { var cx = ci * 2 / (cv.length - 1) - 1, ax = Math.abs(cx); cv[ci] = (ax < 0.85 ? ax : 0.85 + 0.15 * Math.tanh((ax - 0.85) / 0.15)) * (cx < 0 ? -1 : 1); }
+    g.clip.curve = cv; g.clip.oversample = "2x";
+    g.lim.connect(g.cin); g.cin.connect(g.clip); g.clip.connect(g.cout); g.cout.connect(g.an); g.an.connect(dest);
+    g.rev = c.createConvolver(); g.revKey = "";
     g.revIn = c.createGain(); g.revOut = c.createGain(); g.revOut.gain.value = 0.9;
     g.revIn.connect(g.rev); g.rev.connect(g.revOut); g.revOut.connect(g.master);
     g.dly = c.createDelay(2); g.dly.delayTime.value = stSpb() * 0.5;
     g.dlyFb = c.createGain(); g.dlyFb.gain.value = 0.38; g.dlyLp = c.createBiquadFilter(); g.dlyLp.type = "lowpass"; g.dlyLp.frequency.value = 3200;
     g.dlyIn = c.createGain(); g.dlyOut = c.createGain(); g.dlyOut.gain.value = 0.8;
     g.dlyIn.connect(g.dly); g.dly.connect(g.dlyLp); g.dlyLp.connect(g.dlyFb); g.dlyFb.connect(g.dly); g.dlyLp.connect(g.dlyOut); g.dlyOut.connect(g.master);
+    stMasterSet(g);
     return g;
   }
-  function stBuildChan(c, g, tr) {
+  /* master section: 3-band EQ, glue compressor, limiter ceiling, reverb room and echo repeats */
+  function stMasterSet(g) {
+    var m = stMfx();
+    g.master.gain.value = ST.proj.master;
+    g.mlo.gain.value = m.eq[0]; g.mmi.gain.value = m.eq[1]; g.mhi.gain.value = m.eq[2];
+    g.mcp.threshold.value = -4 - 26 * m.comp; g.mcp.ratio.value = 1 + 3.5 * m.comp;
+    g.lim.threshold.value = m.ceil - 1; var cl = Math.pow(10, m.ceil / 20); g.cin.gain.value = 1 / cl; g.cout.gain.value = cl;
+    g.dlyFb.gain.value = m.fb;
+    var key = m.room + ":" + m.size;
+    if (g.revKey !== key) { g.rev.buffer = stImpulse(g.c, m.room, m.size); g.revKey = key; }
+  }
+  function stBuildChan(c, g, tr, chans) {
     var h = {};
     h.in = c.createGain(); h.pm = c.createGain();
     h.hp = c.createBiquadFilter(); h.hp.type = "highpass"; h.hp.Q.value = 0.7;
@@ -4817,14 +4853,125 @@
     h.pan = c.createStereoPanner ? c.createStereoPanner() : c.createGain();
     h.vol = c.createGain(); h.av = c.createGain();
     h.rs = c.createGain(); h.ds = c.createGain();
-    h.in.connect(h.pm); h.pm.connect(h.hp); h.hp.connect(h.lo); h.lo.connect(h.mi); h.mi.connect(h.hi); h.hi.connect(h.cp); h.cp.connect(h.pan); h.pan.connect(h.av); h.av.connect(h.vol);
-    h.vol.connect(g.master); h.vol.connect(h.rs); h.rs.connect(g.revIn); h.vol.connect(h.ds); h.ds.connect(g.dlyIn);
+    h.in.connect(h.pm); h.pm.connect(h.hp); h.hp.connect(h.lo); h.lo.connect(h.mi); h.mi.connect(h.hi); h.hi.connect(h.cp); h.ins = c.createGain(); h.inso = c.createGain(); h.insNodes = []; h.cp.connect(h.ins); h.inso.connect(h.pan); h.pan.connect(h.av); h.av.connect(h.vol);
+    h.rs.connect(g.revIn); h.ds.connect(g.dlyIn);
+    stWireOut(h, g, tr, chans);
+    stBuildIns(c, h, tr.fx.ins);
     stSetChan(h, tr, true);
     return h;
   }
+  /* ---------- insert effects: a chain per track, group bus or master send ---------- */
+  function stLfo(c, rate, type) { var o = c.createOscillator(); o.type = type || "sine"; o.frequency.value = rate; o.start(); return o; }
+  function stCurve(k) { var n = 2048, a = new Float32Array(n); for (var i = 0; i < n; i++) { var x = i * 2 / (n - 1) - 1; a[i] = Math.tanh(k * x) / Math.tanh(k); } return a; }
+  var ST_FX = {
+    eq4: { n: "Parametric EQ", def: { lf: 120, lg: 0, af: 400, ag: 0, bf: 2500, bg: 0, hf: 8000, hg: 0 },
+      params: [["lf", "Low freq", 40, 400, 5, "Hz"], ["lg", "Low gain", -15, 15, 0.5, "dB"], ["af", "Mid 1 freq", 150, 1500, 10, "Hz"], ["ag", "Mid 1 gain", -15, 15, 0.5, "dB"], ["bf", "Mid 2 freq", 800, 6000, 50, "Hz"], ["bg", "Mid 2 gain", -15, 15, 0.5, "dB"], ["hf", "High freq", 3000, 16000, 100, "Hz"], ["hg", "High gain", -15, 15, 0.5, "dB"]],
+      build: function (c) {
+        var lo = c.createBiquadFilter(), a = c.createBiquadFilter(), b = c.createBiquadFilter(), hi = c.createBiquadFilter();
+        lo.type = "lowshelf"; a.type = "peaking"; b.type = "peaking"; hi.type = "highshelf"; a.Q.value = 1.1; b.Q.value = 1.1;
+        lo.connect(a); a.connect(b); b.connect(hi);
+        return { in: lo, out: hi, set: function (p) { lo.frequency.value = p.lf; lo.gain.value = p.lg; a.frequency.value = p.af; a.gain.value = p.ag; b.frequency.value = p.bf; b.gain.value = p.bg; hi.frequency.value = p.hf; hi.gain.value = p.hg; } };
+      } },
+    comp2: { n: "Compressor", def: { th: -24, ratio: 4, at: 10, rl: 160, mk: 4 },
+      params: [["th", "Threshold", -60, 0, 1, "dB"], ["ratio", "Ratio", 1, 20, 0.5, "x"], ["at", "Attack", 1, 100, 1, "ms"], ["rl", "Release", 20, 800, 10, "ms"], ["mk", "Make-up gain", 0, 18, 0.5, "dB"]],
+      build: function (c) {
+        var k = c.createDynamicsCompressor(), g = c.createGain(); k.knee.value = 8; k.connect(g);
+        return { in: k, out: g, set: function (p) { k.threshold.value = p.th; k.ratio.value = p.ratio; k.attack.value = p.at / 1000; k.release.value = p.rl / 1000; g.gain.value = Math.pow(10, p.mk / 20); } };
+      } },
+    deesser: { n: "De-esser", def: { f: 6500, amt: 0.6 },
+      params: [["f", "Sibilance freq", 4000, 10000, 100, "Hz"], ["amt", "Amount", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), l1 = c.createBiquadFilter(), l2 = c.createBiquadFilter(), h1 = c.createBiquadFilter(), h2 = c.createBiquadFilter(), k = c.createDynamicsCompressor();
+        l1.type = l2.type = "lowpass"; h1.type = h2.type = "highpass"; l1.Q.value = l2.Q.value = h1.Q.value = h2.Q.value = 0.7071;
+        k.knee.value = 6; k.attack.value = 0.001; k.release.value = 0.06;
+        i.connect(l1); l1.connect(l2); l2.connect(o); i.connect(h1); h1.connect(h2); h2.connect(k); k.connect(o);
+        return { in: i, out: o, set: function (p) { [l1, l2, h1, h2].forEach(function (f) { f.frequency.value = p.f; }); k.threshold.value = -16 - 30 * p.amt; k.ratio.value = 2 + 10 * p.amt; } };
+      } },
+    chorus: { n: "Chorus", def: { rate: 0.8, depth: 0.5, mix: 0.5 },
+      params: [["rate", "Speed", 0.1, 6, 0.1, "Hz"], ["depth", "Depth", 0, 1, 0.05, "%"], ["mix", "Mix", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), wet = c.createGain(), d1 = c.createDelay(0.1), d2 = c.createDelay(0.1), l1 = stLfo(c, 0.8), l2 = stLfo(c, 0.9), g1 = c.createGain(), g2 = c.createGain();
+        d1.delayTime.value = 0.018; d2.delayTime.value = 0.027; l1.connect(g1); g1.connect(d1.delayTime); l2.connect(g2); g2.connect(d2.delayTime);
+        i.connect(dry); dry.connect(o); i.connect(d1); i.connect(d2); d1.connect(wet); d2.connect(wet); wet.connect(o);
+        return { in: i, out: o, stop: function () { l1.stop(); l2.stop(); }, set: function (p) { l1.frequency.value = p.rate; l2.frequency.value = p.rate * 1.13; g1.gain.value = g2.gain.value = p.depth * 0.006; wet.gain.value = p.mix * 0.8; dry.gain.value = 1 - p.mix * 0.3; } };
+      } },
+    flanger: { n: "Flanger", def: { rate: 0.25, depth: 0.7, fb: 0.5, mix: 0.5 },
+      params: [["rate", "Speed", 0.05, 5, 0.05, "Hz"], ["depth", "Depth", 0, 1, 0.05, "%"], ["fb", "Feedback", 0, 0.9, 0.05, "%"], ["mix", "Mix", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), wet = c.createGain(), d = c.createDelay(0.05), fb = c.createGain(), l = stLfo(c, 0.25), lg = c.createGain();
+        d.delayTime.value = 0.004; l.connect(lg); lg.connect(d.delayTime); i.connect(dry); dry.connect(o); i.connect(d); d.connect(wet); wet.connect(o); d.connect(fb); fb.connect(d);
+        return { in: i, out: o, stop: function () { l.stop(); }, set: function (p) { l.frequency.value = p.rate; lg.gain.value = p.depth * 0.003; fb.gain.value = p.fb; wet.gain.value = p.mix; } };
+      } },
+    phaser: { n: "Phaser", def: { rate: 0.4, depth: 0.7, mix: 0.6 },
+      params: [["rate", "Speed", 0.05, 5, 0.05, "Hz"], ["depth", "Depth", 0, 1, 0.05, "%"], ["mix", "Mix", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), wet = c.createGain(), l = stLfo(c, 0.4), lg = c.createGain(), prev = i, fs = [];
+        for (var k = 0; k < 4; k++) { var f = c.createBiquadFilter(); f.type = "allpass"; f.frequency.value = 700 + k * 350; f.Q.value = 0.8; lg.connect(f.detune); prev.connect(f); prev = f; fs.push(f); }
+        l.connect(lg); i.connect(dry); dry.connect(o); prev.connect(wet); wet.connect(o);
+        return { in: i, out: o, stop: function () { l.stop(); }, set: function (p) { l.frequency.value = p.rate; lg.gain.value = p.depth * 1600; wet.gain.value = p.mix; dry.gain.value = 1; } };
+      } },
+    drive: { n: "Distortion", def: { drive: 0.4, tone: 6000, mix: 1, lvl: -4 },
+      params: [["drive", "Drive", 0, 1, 0.05, "%"], ["tone", "Tone", 800, 12000, 100, "Hz"], ["mix", "Mix", 0, 1, 0.05, "%"], ["lvl", "Level", -18, 6, 0.5, "dB"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), pre = c.createGain(), ws = c.createWaveShaper(), lp = c.createBiquadFilter(), wet = c.createGain();
+        ws.oversample = "4x"; lp.type = "lowpass"; lp.Q.value = 0.7;
+        i.connect(dry); dry.connect(o); i.connect(pre); pre.connect(ws); ws.connect(lp); lp.connect(wet); wet.connect(o);
+        return { in: i, out: o, set: function (p) { var k = 1 + p.drive * 24; ws.curve = stCurve(k); pre.gain.value = 1 + p.drive * 3; lp.frequency.value = p.tone; wet.gain.value = p.mix * Math.pow(10, p.lvl / 20) * 0.7; dry.gain.value = 1 - p.mix; } };
+      } },
+    trem: { n: "Tremolo", def: { rate: 5, depth: 0.6 },
+      params: [["rate", "Speed", 0.5, 15, 0.1, "Hz"], ["depth", "Depth", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var g = c.createGain(), l = stLfo(c, 5), lg = c.createGain(); l.connect(lg); lg.connect(g.gain);
+        return { in: g, out: g, stop: function () { l.stop(); }, set: function (p) { l.frequency.value = p.rate; g.gain.value = 1 - p.depth / 2; lg.gain.value = p.depth / 2; } };
+      } },
+    wide: { n: "Stereo widener", def: { ms: 14, mix: 0.6 },
+      params: [["ms", "Width", 1, 30, 1, "ms"], ["mix", "Mix", 0, 1, 0.05, "%"]],
+      build: function (c) {
+        var i = c.createGain(), o = c.createGain(), dry = c.createGain(), wide = c.createGain(), m = c.createChannelMerger(2), d = c.createDelay(0.05), dl = c.createGain(), dr = c.createGain();
+        dl.channelCount = 1; dl.channelCountMode = "explicit"; dr.channelCount = 1; dr.channelCountMode = "explicit";
+        i.connect(dry); dry.connect(o); i.connect(dl); i.connect(d); d.connect(dr); dl.connect(m, 0, 0); dr.connect(m, 0, 1); m.connect(wide); wide.connect(o);
+        return { in: i, out: o, set: function (p) { d.delayTime.value = p.ms / 1000; wide.gain.value = p.mix; dry.gain.value = 1 - p.mix; } };
+      } }
+  };
+  var ST_CHAINS = {
+    "Vocal polish": [["deesser", { f: 6500, amt: 0.5 }], ["comp2", { th: -22, ratio: 3, at: 12, rl: 180, mk: 4 }], ["eq4", { hg: 2.5, hf: 10000, lg: -2, lf: 100 }]],
+    "Guitar crunch": [["drive", { drive: 0.5, tone: 4500, mix: 1, lvl: -5 }], ["chorus", { rate: 0.7, depth: 0.35, mix: 0.3 }]],
+    "Dreamy keys": [["chorus", { rate: 0.5, depth: 0.7, mix: 0.6 }], ["phaser", { rate: 0.25, depth: 0.5, mix: 0.4 }]],
+    "Telephone": [["eq4", { lg: -15, lf: 400, hg: -15, hf: 3400, ag: 5, af: 1200 }], ["drive", { drive: 0.25, tone: 3000, mix: 0.6, lvl: -2 }]]
+  };
+  function stFxVals(e) { var d = ST_FX[e.type]; return Object.assign({}, d.def, e.p || {}); }
+  function stDropIns(h) {
+    if (!h) return;
+    try { h.ins.disconnect(); } catch (e) {}
+    (h.insNodes || []).forEach(function (x) { if (x.n.stop) { try { x.n.stop(); } catch (e) {} } try { x.n.out.disconnect(); } catch (e) {} });
+    h.insNodes = [];
+  }
+  function stBuildIns(c, h, list) {
+    stDropIns(h); var prev = h.ins;
+    (list || []).forEach(function (e) {
+      var d = ST_FX[e.type]; if (!d || e.on === false) return;
+      var n = d.build(c); n.set(stFxVals(e)); prev.connect(n.in); prev = n.out; h.insNodes.push({ id: e.id, n: n });
+    });
+    prev.connect(h.inso);
+  }
+  function stInsRewire(tr) { var h = ST.chans[tr.id]; if (h) stBuildIns(ctx, h, tr.fx.ins); }
+  function stInsSet(tr, e) { var h = ST.chans[tr.id]; if (!h) return; var x = h.insNodes.filter(function (n) { return n.id === e.id; })[0]; if (x) x.n.set(stFxVals(e)); }
+  function stAddIns(tr, type, vals) { var e = { id: stId(), type: type, on: true, p: Object.assign({}, vals || {}) }; if (!tr.fx.ins) tr.fx.ins = []; tr.fx.ins.push(e); return e; }
+  function stMeasure(buf) {
+    var pk = 0, sum = 0, n = 0;
+    for (var c = 0; c < buf.numberOfChannels; c++) { var d = buf.getChannelData(c); for (var i = 0; i < d.length; i++) { var v = Math.abs(d[i]); if (v > pk) pk = v; sum += v * v; n++; } }
+    return { peak: 20 * Math.log10(pk || 1e-6), rms: 10 * Math.log10(sum / Math.max(1, n) || 1e-12) };
+  }
+
+  function stWireOut(h, g, tr, chans) {
+    try { h.vol.disconnect(); } catch (e) {}
+    var bus = tr.out && chans && chans[tr.out];
+    h.vol.connect(bus ? bus.in : g.master); h.vol.connect(h.rs); h.vol.connect(h.ds);
+  }
+  function stReroute(tr) { var h = ST.chans[tr.id]; if (h && ST.g) stWireOut(h, ST.g, tr, ST.chans); }
   function stAnySolo() { return ST.proj.tracks.some(function (t) { return t.solo; }); }
   function stSetChan(h, tr, now) {
-    var f = tr.fx, any = stAnySolo(), audible = !tr.mute && (!any || tr.solo);
+    var f = tr.fx, any = stAnySolo(), audible = !tr.mute && (tr.kind === "bus" || !any || tr.solo);
     h.hp.frequency.value = Math.max(20, f.hp || 20);
     h.lo.gain.value = f.eq[0]; h.mi.gain.value = f.eq[1]; h.hi.gain.value = f.eq[2];
     h.cp.threshold.value = -6 - 34 * f.comp; h.cp.ratio.value = 1 + 9 * f.comp;
@@ -4842,19 +4989,20 @@
   function stRebuild() {
     if (!ctx || !ST.proj) return;
     stEnsure();
-    Object.keys(ST.chans).forEach(function (k) { try { ST.chans[k].vol.disconnect(); ST.chans[k].in.disconnect(); } catch (e) {} });
+    Object.keys(ST.chans).forEach(function (k) { try { stDropIns(ST.chans[k]); ST.chans[k].vol.disconnect(); ST.chans[k].in.disconnect(); } catch (e) {} });
     ST.chans = {};
-    ST.proj.tracks.forEach(function (t) { ST.chans[t.id] = stBuildChan(ctx, ST.g, t); });
-    ST.g.master.gain.value = ST.proj.master;
+    stBuses().forEach(function (b) { ST.chans[b.id] = stBuildChan(ctx, ST.g, b, ST.chans); });
+    ST.proj.tracks.forEach(function (t) { ST.chans[t.id] = stBuildChan(ctx, ST.g, t, ST.chans); });
+    stMasterSet(ST.g);
     ST.g.dly.delayTime.value = stSpb() * 0.5;
     stMonRefresh();
   }
   function stFx(tr) {
     if (!ST.chans[tr.id]) return;
     stSetChan(ST.chans[tr.id], tr);
-    if (ST.g) { ST.g.dly.delayTime.value = stSpb() * (tr.fx.dlyT || 0.5); ST.g.master.gain.value = ST.proj.master; }
+    if (ST.g) { ST.g.dly.delayTime.value = stSpb() * (tr.fx.dlyT || 0.5); stMasterSet(ST.g); }
   }
-  function stFxAll() { ST.proj.tracks.forEach(stFx); }
+  function stFxAll() { stBuses().forEach(stFx); ST.proj.tracks.forEach(stFx); }
 
   /* ---------- sounds: instruments, bass and drums all play into a track's input ---------- */
   function stBass(m, t, len, vel) {
@@ -5387,7 +5535,8 @@
     try {
       var g = stBuildMaster(off, off.destination), chans = {};
       ST.g = g;
-      p.tracks.forEach(function (t) { chans[t.id] = stBuildChan(off, g, t); });
+      stBuses().forEach(function (b) { chans[b.id] = stBuildChan(off, g, b, chans); });
+      p.tracks.forEach(function (t) { chans[t.id] = stBuildChan(off, g, t, chans); });
       p.tracks.forEach(function (t) {
         var ch = chans[t.id];
         t.notes.forEach(function (n) { stPlayNote(t, n, n.t * spb, ch); });
@@ -5864,41 +6013,135 @@
     i.onchange = function () { on(Number(i.value), true); };
     return w;
   }
+  function sFxTarget(sel) {
+    var tg = SU.fxTarget;
+    if (tg === "master") return { kind: "master" };
+    var bus = tg && stBuses().filter(function (x) { return x.id === tg; })[0];
+    return bus ? { kind: "bus", o: bus } : (sel ? { kind: "track", o: sel } : null);
+  }
+  function sOpenFx(target) { SU.fxTarget = target; SU.tab = "fx"; sPanel(); }
   function sMixer(p) {
-    var row = sEl("div", "st-mix");
-    ST.proj.tracks.forEach(function (t) {
-      var s = sEl("div", "st-strip" + (t.id === ST.sel ? " sel" : "")); s.style.setProperty("--tc", t.color);
+    var row = sEl("div", "st-mix"), buses = stBuses();
+    function strip(t, isBus) {
+      var s = sEl("div", "st-strip" + (!isBus && t.id === ST.sel ? " sel" : "") + (isBus ? " bus" : "")); s.style.setProperty("--tc", t.color);
       s.appendChild(sEl("b", "", t.name));
       s.appendChild(sSlider("Volume", Math.round(t.vol * 100), 0, 100, 1, function (v, fin) { if (fin) stPush(); t.vol = v / 100; stFx(t); }, function (v) { return v + "%"; }));
       s.appendChild(sSlider("Pan", Math.round(t.pan * 100), -100, 100, 1, function (v, fin) { if (fin) stPush(); t.pan = v / 100; stFx(t); }, function (v) { return v === 0 ? "C" : (v < 0 ? "L" : "R") + Math.abs(v); }));
-      var b = sEl("div", "st-sb"); [["M", "mute"], ["S", "solo"]].forEach(function (x) { var bt = sEl("button", "stb sm", x[0]); bt.setAttribute("aria-pressed", t[x[1]]); bt.onclick = function () { t[x[1]] = !t[x[1]]; stFxAll(); sHeads(); sPanel(); }; b.appendChild(bt); });
-      s.appendChild(b); s.onclick = function (e) { if (e.target.tagName === "DIV" || e.target.tagName === "B") { ST.sel = t.id; sSel(); } };
-      row.appendChild(s);
-    });
+      s.appendChild(sSlider("Reverb", t.fx.rev, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); t.fx.rev = v; stFx(t); }, function (v) { return Math.round(v * 100) + "%"; }));
+      s.appendChild(sSlider("Echo", t.fx.dly, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); t.fx.dly = v; stFx(t); }, function (v) { return Math.round(v * 100) + "%"; }));
+      if (!isBus && buses.length) {
+        var o = sEl("select"); o.setAttribute("aria-label", "Output of " + t.name);
+        var m = sEl("option", "", "Out: Master"); m.value = ""; o.appendChild(m);
+        buses.forEach(function (bb) { var x = sEl("option", "", "Out: " + bb.name); x.value = bb.id; o.appendChild(x); });
+        o.value = t.out || ""; o.onchange = function () { stPush(); t.out = o.value || null; stReroute(t); stChanged(); }; s.appendChild(o);
+      }
+      var b = sEl("div", "st-sb");
+      [["M", "mute"]].concat(isBus ? [] : [["S", "solo"]]).forEach(function (x) { var bt = sEl("button", "stb sm", x[0]); bt.setAttribute("aria-pressed", !!t[x[1]]); bt.onclick = function () { t[x[1]] = !t[x[1]]; stFxAll(); sHeads(); sPanel(true); bt.setAttribute("aria-pressed", !!t[x[1]]); stChanged(); }; b.appendChild(bt); });
+      var fb = sEl("button", "stb sm wd", "FX" + ((t.fx.ins && t.fx.ins.length) ? " (" + t.fx.ins.length + ")" : "")); fb.onclick = function () { if (!isBus) { ST.sel = t.id; sSel(); } sOpenFx(isBus ? t.id : null); }; b.appendChild(fb);
+      if (isBus) { var x = sEl("button", "stb sm", "\u2715"); x.title = "Delete group"; x.onclick = function () { stPush(); ST.proj.buses = buses.filter(function (q) { return q !== t; }); ST.proj.tracks.forEach(function (tt) { if (tt.out === t.id) tt.out = null; }); if (SU.fxTarget === t.id) SU.fxTarget = null; stRebuild(); stChanged(); sPanel(); }; b.appendChild(x); }
+      s.appendChild(b);
+      s.onclick = function (e) { if (!isBus && (e.target.tagName === "DIV" || e.target.tagName === "B")) { ST.sel = t.id; sSel(); } };
+      return s;
+    }
+    ST.proj.tracks.forEach(function (t) { row.appendChild(strip(t, false)); });
+    buses.forEach(function (bb) { row.appendChild(strip(bb, true)); });
+    var add = sEl("button", "st-add st-addbus", "+ Group bus"); add.title = "Send several tracks through one shared channel (for example all drums)";
+    add.onclick = function () { stPush(); var n = buses.length + 1; buses.push({ id: stId(), kind: "bus", name: "Group " + n, color: ST_COL[(ST.proj.tracks.length + n + 3) % ST_COL.length], vol: 0.8, pan: 0, mute: false, solo: false, fx: { hp: 20, eq: [0, 0, 0], comp: 0, rev: 0, dly: 0, dlyT: 0.5, ins: [] } }); stRebuild(); stChanged(); sPanel(); };
+    row.appendChild(add);
     var m = sEl("div", "st-strip master"); m.appendChild(sEl("b", "", "Master"));
     m.appendChild(sSlider("Volume", Math.round(ST.proj.master * 100), 0, 100, 1, function (v, fin) { ST.proj.master = v / 100; if (ST.g) ST.g.master.gain.value = ST.proj.master; if (fin) stChanged(); }, function (v) { return v + "%"; }));
+    var mb = sEl("button", "stb sm wd", "Master FX"); mb.onclick = function () { sOpenFx("master"); }; m.appendChild(mb);
     row.appendChild(m); p.appendChild(row);
   }
+  function sFmt(u) {
+    return u === "%" ? function (v) { return Math.round(v * 100) + "%"; } : u === "dB" ? function (v) { return (v > 0 ? "+" : "") + v + " dB"; } : u === "x" ? function (v) { return v + ":1"; } : function (v) { return v + " " + u; };
+  }
   function sFx(p, t) {
-    if (!t) { p.appendChild(sEl("p", "st-hint", "Select a track.")); return; }
-    var f = t.fx, box = sEl("div", "st-fx");
+    var tgt = sFxTarget(t);
+    var top = sEl("div", "st-rbar"), tsel = sEl("select"); tsel.setAttribute("aria-label", "Edit effects of");
+    ST.proj.tracks.forEach(function (x) { var o = sEl("option", "", x.name); o.value = "t:" + x.id; tsel.appendChild(o); });
+    stBuses().forEach(function (x) { var o = sEl("option", "", x.name + " (group)"); o.value = "b:" + x.id; tsel.appendChild(o); });
+    var om = sEl("option", "", "Master (whole song)"); om.value = "master"; tsel.appendChild(om);
+    tsel.value = !tgt ? "master" : tgt.kind === "master" ? "master" : tgt.kind === "bus" ? "b:" + tgt.o.id : "t:" + tgt.o.id;
+    tsel.onchange = function () { var v = tsel.value; if (v === "master") SU.fxTarget = "master"; else if (v.indexOf("b:") === 0) SU.fxTarget = v.slice(2); else { SU.fxTarget = null; ST.sel = v.slice(2); sSel(); } sPanel(); };
+    top.appendChild(sEl("span", "st-f", "Editing")); top.appendChild(tsel); p.appendChild(top);
+    if (!tgt) { p.appendChild(sEl("p", "st-hint", "Select a track.")); return; }
+    if (tgt.kind === "master") { sMasterFx(p); return; }
+    var o = tgt.o, f = o.fx, box = sEl("div", "st-fx");
     var pre = sEl("div", "st-pre"); pre.appendChild(sEl("span", "", "Presets"));
-    Object.keys(ST_PRESETS).forEach(function (k) { var b = sEl("button", "chip small", k); b.onclick = function () { stPush(); var s = ST_PRESETS[k]; f.hp = s.hp; f.eq = s.eq.slice(); f.comp = s.comp; f.rev = s.rev; f.dly = s.dly; stFx(t); sPanel(); }; pre.appendChild(b); });
+    Object.keys(ST_PRESETS).forEach(function (k) { var b = sEl("button", "chip small", k); b.onclick = function () { stPush(); var s = ST_PRESETS[k]; f.hp = s.hp; f.eq = s.eq.slice(); f.comp = s.comp; f.rev = s.rev; f.dly = s.dly; stFx(o); sPanel(); stChanged(); }; pre.appendChild(b); });
     box.appendChild(pre);
     var g = sEl("div", "st-fxg");
     var db = function (v) { return (v > 0 ? "+" : "") + v + " dB"; }, pc = function (v) { return Math.round(v * 100) + "%"; };
-    g.appendChild(sSlider("Low cut", f.hp, 20, 600, 5, function (v, fin) { if (fin) stPush(); f.hp = v; stFx(t); }, function (v) { return v + " Hz"; }));
-    g.appendChild(sSlider("Bass", f.eq[0], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[0] = v; stFx(t); }, db));
-    g.appendChild(sSlider("Mid", f.eq[1], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[1] = v; stFx(t); }, db));
-    g.appendChild(sSlider("Treble", f.eq[2], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[2] = v; stFx(t); }, db));
-    g.appendChild(sSlider("Compressor", f.comp, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.comp = v; stFx(t); }, pc));
-    g.appendChild(sSlider("Reverb", f.rev, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.rev = v; stFx(t); }, pc));
-    g.appendChild(sSlider("Echo", f.dly, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.dly = v; stFx(t); }, pc));
+    g.appendChild(sSlider("Low cut", f.hp, 20, 600, 5, function (v, fin) { if (fin) stPush(); f.hp = v; stFx(o); }, function (v) { return v + " Hz"; }));
+    g.appendChild(sSlider("Bass", f.eq[0], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[0] = v; stFx(o); }, db));
+    g.appendChild(sSlider("Mid", f.eq[1], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[1] = v; stFx(o); }, db));
+    g.appendChild(sSlider("Treble", f.eq[2], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[2] = v; stFx(o); }, db));
+    g.appendChild(sSlider("Compressor", f.comp, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.comp = v; stFx(o); }, pc));
+    g.appendChild(sSlider("Reverb send", f.rev, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.rev = v; stFx(o); }, pc));
+    g.appendChild(sSlider("Echo send", f.dly, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.dly = v; stFx(o); }, pc));
     var dt = sEl("label", "st-sl"); dt.appendChild(sEl("span", "", "Echo time"));
-    var sel = sEl("select"); [[0.25, "1/16"], [0.5, "1/8"], [0.75, "Dotted 1/8"], [1, "1/4"]].forEach(function (x) { var o = sEl("option", "", x[1]); o.value = x[0]; sel.appendChild(o); });
-    sel.value = String(f.dlyT || 0.5); sel.onchange = function () { stPush(); f.dlyT = Number(sel.value); stFx(t); };
+    var sel = sEl("select"); [[0.25, "1/16"], [0.5, "1/8"], [0.75, "Dotted 1/8"], [1, "1/4"]].forEach(function (x) { var op = sEl("option", "", x[1]); op.value = x[0]; sel.appendChild(op); });
+    sel.value = String(f.dlyT || 0.5); sel.onchange = function () { stPush(); f.dlyT = Number(sel.value); stFx(o); };
     dt.appendChild(sel); g.appendChild(dt);
     box.appendChild(g); p.appendChild(box);
+    sInserts(p, o);
+  }
+  /* the effects chain: processed top to bottom */
+  function sInserts(p, o) {
+    var f = o.fx; if (!f.ins) f.ins = [];
+    var sec = sEl("div", "st-tools st-chain"); sec.appendChild(sEl("h4", "", "Effects chain (top to bottom)"));
+    var bar = sEl("div", "row"), add = sEl("select"); add.setAttribute("aria-label", "Add an effect");
+    var o0 = sEl("option", "", "+ Add effect"); o0.value = ""; add.appendChild(o0);
+    Object.keys(ST_FX).forEach(function (k) { var op = sEl("option", "", ST_FX[k].n); op.value = k; add.appendChild(op); });
+    add.onchange = function () { if (!add.value) return; stPush(); stAddIns(o, add.value); stInsRewire(o); stChanged(); sPanel(); };
+    bar.appendChild(add);
+    Object.keys(ST_CHAINS).forEach(function (k) { var b = sEl("button", "chip small", k); b.onclick = function () { stPush(); f.ins = []; ST_CHAINS[k].forEach(function (x) { stAddIns(o, x[0], x[1]); }); stInsRewire(o); stChanged(); sPanel(); }; bar.appendChild(b); });
+    sec.appendChild(bar);
+    if (!f.ins.length) sec.appendChild(sEl("p", "st-hint", "No effects yet. Add a compressor, de-esser, chorus, distortion and more, or pick a ready-made chain."));
+    f.ins.forEach(function (e, idx) {
+      var d = ST_FX[e.type]; if (!d) return;
+      var card = sEl("div", "st-ins" + (e.on === false ? " off" : "")), head = sEl("div", "st-ins-h");
+      head.appendChild(sEl("b", "", d.n));
+      function btn(label, title, fn) { var b = sEl("button", "stb sm", label); b.title = title; b.setAttribute("aria-label", title); b.onclick = fn; head.appendChild(b); return b; }
+      var on = btn(e.on === false ? "Off" : "On", "Switch on or off", function () { stPush(); e.on = e.on === false; stInsRewire(o); stChanged(); sPanel(); }); on.setAttribute("aria-pressed", e.on !== false);
+      btn("\u2191", "Move up", function () { if (idx < 1) return; stPush(); f.ins.splice(idx - 1, 0, f.ins.splice(idx, 1)[0]); stInsRewire(o); stChanged(); sPanel(); });
+      btn("\u2193", "Move down", function () { if (idx >= f.ins.length - 1) return; stPush(); f.ins.splice(idx + 1, 0, f.ins.splice(idx, 1)[0]); stInsRewire(o); stChanged(); sPanel(); });
+      btn("\u2715", "Remove", function () { stPush(); f.ins.splice(idx, 1); stInsRewire(o); stChanged(); sPanel(); });
+      card.appendChild(head);
+      var grid = sEl("div", "st-fxg"), vals = stFxVals(e);
+      d.params.forEach(function (q) {
+        grid.appendChild(sSlider(q[1], vals[q[0]], q[2], q[3], q[4], function (v, fin) { if (fin) stPush(); if (!e.p) e.p = {}; e.p[q[0]] = v; stInsSet(o, e); if (fin) stChanged(); }, sFmt(q[5])));
+      });
+      card.appendChild(grid); sec.appendChild(card);
+    });
+    p.appendChild(sec);
+  }
+  var ST_MASTERS = { "Flat": { eq: [0, 0, 0], comp: 0, ceil: -3 }, "Warm": { eq: [3, -1, -2], comp: 0.3, ceil: -3 }, "Bright": { eq: [-1, 1, 4], comp: 0.3, ceil: -3 }, "Loud and punchy": { eq: [2, 0, 2], comp: 0.7, ceil: -1.5 } };
+  function sMasterFx(p) {
+    var m = stMfx(), box = sEl("div", "st-fx"), pc = function (v) { return Math.round(v * 100) + "%"; }, db = function (v) { return (v > 0 ? "+" : "") + v + " dB"; };
+    function up(fin) { if (ST.g) stMasterSet(ST.g); if (fin) stChanged(); }
+    var pre = sEl("div", "st-pre"); pre.appendChild(sEl("span", "", "Mastering"));
+    Object.keys(ST_MASTERS).forEach(function (k) { var b = sEl("button", "chip small", k); b.onclick = function () { stPush(); var s2 = ST_MASTERS[k]; m.eq = s2.eq.slice(); m.comp = s2.comp; m.ceil = s2.ceil; up(true); sPanel(); }; pre.appendChild(b); });
+    box.appendChild(pre);
+    var g = sEl("div", "st-fxg");
+    g.appendChild(sSlider("Bass", m.eq[0], -12, 12, 1, function (v, fin) { if (fin) stPush(); m.eq[0] = v; up(fin); }, db));
+    g.appendChild(sSlider("Mid", m.eq[1], -12, 12, 1, function (v, fin) { if (fin) stPush(); m.eq[1] = v; up(fin); }, db));
+    g.appendChild(sSlider("Treble", m.eq[2], -12, 12, 1, function (v, fin) { if (fin) stPush(); m.eq[2] = v; up(fin); }, db));
+    g.appendChild(sSlider("Glue compressor", m.comp, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); m.comp = v; up(fin); }, pc));
+    g.appendChild(sSlider("Limiter ceiling", m.ceil, -12, 0, 0.5, function (v, fin) { if (fin) stPush(); m.ceil = v; up(fin); }, db));
+    g.appendChild(sSlider("Echo repeats", m.fb, 0, 0.85, 0.05, function (v, fin) { if (fin) stPush(); m.fb = v; up(fin); }, pc));
+    g.appendChild(sSlider("Reverb size", m.size, 0.5, 2, 0.1, function (v, fin) { if (fin) stPush(); m.size = v; if (fin) up(true); }, function (v) { return v.toFixed(1) + "x"; }));
+    box.appendChild(g);
+    var rr = sEl("div", "st-pre"); rr.appendChild(sEl("span", "", "Reverb room"));
+    Object.keys(ST_ROOMS).forEach(function (k) { var b = sEl("button", "chip small" + (m.room === k ? " on" : ""), ST_ROOMS[k].n); b.onclick = function () { stPush(); m.room = k; up(true); sPanel(); }; rr.appendChild(b); });
+    box.appendChild(rr);
+    var chk = sEl("div", "st-tools"); chk.appendChild(sEl("h4", "", "Check the final level"));
+    chk.appendChild(sEl("p", "st-hint", "Renders the whole song and tells you how loud it is. Peak should stay below 0 dB. Streaming songs usually sit around -14 dB average level."));
+    var out = sEl("p", "st-hint"), cb = sEl("button", "cta", "Measure my song");
+    cb.onclick = function () { out.textContent = "Measuring..."; setTimeout(function () { stRender().then(function (b) { var r = stMeasure(b); out.innerHTML = "Peak <b>" + r.peak.toFixed(1) + " dB</b>, average level <b>" + r.rms.toFixed(1) + " dB</b>. " + (r.peak > -0.2 ? "Very hot: lower the master volume." : r.rms > -9 ? "Loud: may sound squashed." : r.rms < -22 ? "Quiet: raise the master or the compressor." : "Good level."); }); }, 30); };
+    chk.appendChild(cb); chk.appendChild(out); box.appendChild(chk);
+    p.appendChild(box);
   }
 
   /* ---------- audio clip tools: tune, clean up, split ---------- */

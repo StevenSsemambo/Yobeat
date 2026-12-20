@@ -463,41 +463,135 @@
     i.onchange = function () { on(Number(i.value), true); };
     return w;
   }
+  function sFxTarget(sel) {
+    var tg = SU.fxTarget;
+    if (tg === "master") return { kind: "master" };
+    var bus = tg && stBuses().filter(function (x) { return x.id === tg; })[0];
+    return bus ? { kind: "bus", o: bus } : (sel ? { kind: "track", o: sel } : null);
+  }
+  function sOpenFx(target) { SU.fxTarget = target; SU.tab = "fx"; sPanel(); }
   function sMixer(p) {
-    var row = sEl("div", "st-mix");
-    ST.proj.tracks.forEach(function (t) {
-      var s = sEl("div", "st-strip" + (t.id === ST.sel ? " sel" : "")); s.style.setProperty("--tc", t.color);
+    var row = sEl("div", "st-mix"), buses = stBuses();
+    function strip(t, isBus) {
+      var s = sEl("div", "st-strip" + (!isBus && t.id === ST.sel ? " sel" : "") + (isBus ? " bus" : "")); s.style.setProperty("--tc", t.color);
       s.appendChild(sEl("b", "", t.name));
       s.appendChild(sSlider("Volume", Math.round(t.vol * 100), 0, 100, 1, function (v, fin) { if (fin) stPush(); t.vol = v / 100; stFx(t); }, function (v) { return v + "%"; }));
       s.appendChild(sSlider("Pan", Math.round(t.pan * 100), -100, 100, 1, function (v, fin) { if (fin) stPush(); t.pan = v / 100; stFx(t); }, function (v) { return v === 0 ? "C" : (v < 0 ? "L" : "R") + Math.abs(v); }));
-      var b = sEl("div", "st-sb"); [["M", "mute"], ["S", "solo"]].forEach(function (x) { var bt = sEl("button", "stb sm", x[0]); bt.setAttribute("aria-pressed", t[x[1]]); bt.onclick = function () { t[x[1]] = !t[x[1]]; stFxAll(); sHeads(); sPanel(); }; b.appendChild(bt); });
-      s.appendChild(b); s.onclick = function (e) { if (e.target.tagName === "DIV" || e.target.tagName === "B") { ST.sel = t.id; sSel(); } };
-      row.appendChild(s);
-    });
+      s.appendChild(sSlider("Reverb", t.fx.rev, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); t.fx.rev = v; stFx(t); }, function (v) { return Math.round(v * 100) + "%"; }));
+      s.appendChild(sSlider("Echo", t.fx.dly, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); t.fx.dly = v; stFx(t); }, function (v) { return Math.round(v * 100) + "%"; }));
+      if (!isBus && buses.length) {
+        var o = sEl("select"); o.setAttribute("aria-label", "Output of " + t.name);
+        var m = sEl("option", "", "Out: Master"); m.value = ""; o.appendChild(m);
+        buses.forEach(function (bb) { var x = sEl("option", "", "Out: " + bb.name); x.value = bb.id; o.appendChild(x); });
+        o.value = t.out || ""; o.onchange = function () { stPush(); t.out = o.value || null; stReroute(t); stChanged(); }; s.appendChild(o);
+      }
+      var b = sEl("div", "st-sb");
+      [["M", "mute"]].concat(isBus ? [] : [["S", "solo"]]).forEach(function (x) { var bt = sEl("button", "stb sm", x[0]); bt.setAttribute("aria-pressed", !!t[x[1]]); bt.onclick = function () { t[x[1]] = !t[x[1]]; stFxAll(); sHeads(); sPanel(true); bt.setAttribute("aria-pressed", !!t[x[1]]); stChanged(); }; b.appendChild(bt); });
+      var fb = sEl("button", "stb sm wd", "FX" + ((t.fx.ins && t.fx.ins.length) ? " (" + t.fx.ins.length + ")" : "")); fb.onclick = function () { if (!isBus) { ST.sel = t.id; sSel(); } sOpenFx(isBus ? t.id : null); }; b.appendChild(fb);
+      if (isBus) { var x = sEl("button", "stb sm", "\u2715"); x.title = "Delete group"; x.onclick = function () { stPush(); ST.proj.buses = buses.filter(function (q) { return q !== t; }); ST.proj.tracks.forEach(function (tt) { if (tt.out === t.id) tt.out = null; }); if (SU.fxTarget === t.id) SU.fxTarget = null; stRebuild(); stChanged(); sPanel(); }; b.appendChild(x); }
+      s.appendChild(b);
+      s.onclick = function (e) { if (!isBus && (e.target.tagName === "DIV" || e.target.tagName === "B")) { ST.sel = t.id; sSel(); } };
+      return s;
+    }
+    ST.proj.tracks.forEach(function (t) { row.appendChild(strip(t, false)); });
+    buses.forEach(function (bb) { row.appendChild(strip(bb, true)); });
+    var add = sEl("button", "st-add st-addbus", "+ Group bus"); add.title = "Send several tracks through one shared channel (for example all drums)";
+    add.onclick = function () { stPush(); var n = buses.length + 1; buses.push({ id: stId(), kind: "bus", name: "Group " + n, color: ST_COL[(ST.proj.tracks.length + n + 3) % ST_COL.length], vol: 0.8, pan: 0, mute: false, solo: false, fx: { hp: 20, eq: [0, 0, 0], comp: 0, rev: 0, dly: 0, dlyT: 0.5, ins: [] } }); stRebuild(); stChanged(); sPanel(); };
+    row.appendChild(add);
     var m = sEl("div", "st-strip master"); m.appendChild(sEl("b", "", "Master"));
     m.appendChild(sSlider("Volume", Math.round(ST.proj.master * 100), 0, 100, 1, function (v, fin) { ST.proj.master = v / 100; if (ST.g) ST.g.master.gain.value = ST.proj.master; if (fin) stChanged(); }, function (v) { return v + "%"; }));
+    var mb = sEl("button", "stb sm wd", "Master FX"); mb.onclick = function () { sOpenFx("master"); }; m.appendChild(mb);
     row.appendChild(m); p.appendChild(row);
   }
+  function sFmt(u) {
+    return u === "%" ? function (v) { return Math.round(v * 100) + "%"; } : u === "dB" ? function (v) { return (v > 0 ? "+" : "") + v + " dB"; } : u === "x" ? function (v) { return v + ":1"; } : function (v) { return v + " " + u; };
+  }
   function sFx(p, t) {
-    if (!t) { p.appendChild(sEl("p", "st-hint", "Select a track.")); return; }
-    var f = t.fx, box = sEl("div", "st-fx");
+    var tgt = sFxTarget(t);
+    var top = sEl("div", "st-rbar"), tsel = sEl("select"); tsel.setAttribute("aria-label", "Edit effects of");
+    ST.proj.tracks.forEach(function (x) { var o = sEl("option", "", x.name); o.value = "t:" + x.id; tsel.appendChild(o); });
+    stBuses().forEach(function (x) { var o = sEl("option", "", x.name + " (group)"); o.value = "b:" + x.id; tsel.appendChild(o); });
+    var om = sEl("option", "", "Master (whole song)"); om.value = "master"; tsel.appendChild(om);
+    tsel.value = !tgt ? "master" : tgt.kind === "master" ? "master" : tgt.kind === "bus" ? "b:" + tgt.o.id : "t:" + tgt.o.id;
+    tsel.onchange = function () { var v = tsel.value; if (v === "master") SU.fxTarget = "master"; else if (v.indexOf("b:") === 0) SU.fxTarget = v.slice(2); else { SU.fxTarget = null; ST.sel = v.slice(2); sSel(); } sPanel(); };
+    top.appendChild(sEl("span", "st-f", "Editing")); top.appendChild(tsel); p.appendChild(top);
+    if (!tgt) { p.appendChild(sEl("p", "st-hint", "Select a track.")); return; }
+    if (tgt.kind === "master") { sMasterFx(p); return; }
+    var o = tgt.o, f = o.fx, box = sEl("div", "st-fx");
     var pre = sEl("div", "st-pre"); pre.appendChild(sEl("span", "", "Presets"));
-    Object.keys(ST_PRESETS).forEach(function (k) { var b = sEl("button", "chip small", k); b.onclick = function () { stPush(); var s = ST_PRESETS[k]; f.hp = s.hp; f.eq = s.eq.slice(); f.comp = s.comp; f.rev = s.rev; f.dly = s.dly; stFx(t); sPanel(); }; pre.appendChild(b); });
+    Object.keys(ST_PRESETS).forEach(function (k) { var b = sEl("button", "chip small", k); b.onclick = function () { stPush(); var s = ST_PRESETS[k]; f.hp = s.hp; f.eq = s.eq.slice(); f.comp = s.comp; f.rev = s.rev; f.dly = s.dly; stFx(o); sPanel(); stChanged(); }; pre.appendChild(b); });
     box.appendChild(pre);
     var g = sEl("div", "st-fxg");
     var db = function (v) { return (v > 0 ? "+" : "") + v + " dB"; }, pc = function (v) { return Math.round(v * 100) + "%"; };
-    g.appendChild(sSlider("Low cut", f.hp, 20, 600, 5, function (v, fin) { if (fin) stPush(); f.hp = v; stFx(t); }, function (v) { return v + " Hz"; }));
-    g.appendChild(sSlider("Bass", f.eq[0], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[0] = v; stFx(t); }, db));
-    g.appendChild(sSlider("Mid", f.eq[1], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[1] = v; stFx(t); }, db));
-    g.appendChild(sSlider("Treble", f.eq[2], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[2] = v; stFx(t); }, db));
-    g.appendChild(sSlider("Compressor", f.comp, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.comp = v; stFx(t); }, pc));
-    g.appendChild(sSlider("Reverb", f.rev, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.rev = v; stFx(t); }, pc));
-    g.appendChild(sSlider("Echo", f.dly, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.dly = v; stFx(t); }, pc));
+    g.appendChild(sSlider("Low cut", f.hp, 20, 600, 5, function (v, fin) { if (fin) stPush(); f.hp = v; stFx(o); }, function (v) { return v + " Hz"; }));
+    g.appendChild(sSlider("Bass", f.eq[0], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[0] = v; stFx(o); }, db));
+    g.appendChild(sSlider("Mid", f.eq[1], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[1] = v; stFx(o); }, db));
+    g.appendChild(sSlider("Treble", f.eq[2], -12, 12, 1, function (v, fin) { if (fin) stPush(); f.eq[2] = v; stFx(o); }, db));
+    g.appendChild(sSlider("Compressor", f.comp, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.comp = v; stFx(o); }, pc));
+    g.appendChild(sSlider("Reverb send", f.rev, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.rev = v; stFx(o); }, pc));
+    g.appendChild(sSlider("Echo send", f.dly, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); f.dly = v; stFx(o); }, pc));
     var dt = sEl("label", "st-sl"); dt.appendChild(sEl("span", "", "Echo time"));
-    var sel = sEl("select"); [[0.25, "1/16"], [0.5, "1/8"], [0.75, "Dotted 1/8"], [1, "1/4"]].forEach(function (x) { var o = sEl("option", "", x[1]); o.value = x[0]; sel.appendChild(o); });
-    sel.value = String(f.dlyT || 0.5); sel.onchange = function () { stPush(); f.dlyT = Number(sel.value); stFx(t); };
+    var sel = sEl("select"); [[0.25, "1/16"], [0.5, "1/8"], [0.75, "Dotted 1/8"], [1, "1/4"]].forEach(function (x) { var op = sEl("option", "", x[1]); op.value = x[0]; sel.appendChild(op); });
+    sel.value = String(f.dlyT || 0.5); sel.onchange = function () { stPush(); f.dlyT = Number(sel.value); stFx(o); };
     dt.appendChild(sel); g.appendChild(dt);
     box.appendChild(g); p.appendChild(box);
+    sInserts(p, o);
+  }
+  /* the effects chain: processed top to bottom */
+  function sInserts(p, o) {
+    var f = o.fx; if (!f.ins) f.ins = [];
+    var sec = sEl("div", "st-tools st-chain"); sec.appendChild(sEl("h4", "", "Effects chain (top to bottom)"));
+    var bar = sEl("div", "row"), add = sEl("select"); add.setAttribute("aria-label", "Add an effect");
+    var o0 = sEl("option", "", "+ Add effect"); o0.value = ""; add.appendChild(o0);
+    Object.keys(ST_FX).forEach(function (k) { var op = sEl("option", "", ST_FX[k].n); op.value = k; add.appendChild(op); });
+    add.onchange = function () { if (!add.value) return; stPush(); stAddIns(o, add.value); stInsRewire(o); stChanged(); sPanel(); };
+    bar.appendChild(add);
+    Object.keys(ST_CHAINS).forEach(function (k) { var b = sEl("button", "chip small", k); b.onclick = function () { stPush(); f.ins = []; ST_CHAINS[k].forEach(function (x) { stAddIns(o, x[0], x[1]); }); stInsRewire(o); stChanged(); sPanel(); }; bar.appendChild(b); });
+    sec.appendChild(bar);
+    if (!f.ins.length) sec.appendChild(sEl("p", "st-hint", "No effects yet. Add a compressor, de-esser, chorus, distortion and more, or pick a ready-made chain."));
+    f.ins.forEach(function (e, idx) {
+      var d = ST_FX[e.type]; if (!d) return;
+      var card = sEl("div", "st-ins" + (e.on === false ? " off" : "")), head = sEl("div", "st-ins-h");
+      head.appendChild(sEl("b", "", d.n));
+      function btn(label, title, fn) { var b = sEl("button", "stb sm", label); b.title = title; b.setAttribute("aria-label", title); b.onclick = fn; head.appendChild(b); return b; }
+      var on = btn(e.on === false ? "Off" : "On", "Switch on or off", function () { stPush(); e.on = e.on === false; stInsRewire(o); stChanged(); sPanel(); }); on.setAttribute("aria-pressed", e.on !== false);
+      btn("\u2191", "Move up", function () { if (idx < 1) return; stPush(); f.ins.splice(idx - 1, 0, f.ins.splice(idx, 1)[0]); stInsRewire(o); stChanged(); sPanel(); });
+      btn("\u2193", "Move down", function () { if (idx >= f.ins.length - 1) return; stPush(); f.ins.splice(idx + 1, 0, f.ins.splice(idx, 1)[0]); stInsRewire(o); stChanged(); sPanel(); });
+      btn("\u2715", "Remove", function () { stPush(); f.ins.splice(idx, 1); stInsRewire(o); stChanged(); sPanel(); });
+      card.appendChild(head);
+      var grid = sEl("div", "st-fxg"), vals = stFxVals(e);
+      d.params.forEach(function (q) {
+        grid.appendChild(sSlider(q[1], vals[q[0]], q[2], q[3], q[4], function (v, fin) { if (fin) stPush(); if (!e.p) e.p = {}; e.p[q[0]] = v; stInsSet(o, e); if (fin) stChanged(); }, sFmt(q[5])));
+      });
+      card.appendChild(grid); sec.appendChild(card);
+    });
+    p.appendChild(sec);
+  }
+  var ST_MASTERS = { "Flat": { eq: [0, 0, 0], comp: 0, ceil: -3 }, "Warm": { eq: [3, -1, -2], comp: 0.3, ceil: -3 }, "Bright": { eq: [-1, 1, 4], comp: 0.3, ceil: -3 }, "Loud and punchy": { eq: [2, 0, 2], comp: 0.7, ceil: -1.5 } };
+  function sMasterFx(p) {
+    var m = stMfx(), box = sEl("div", "st-fx"), pc = function (v) { return Math.round(v * 100) + "%"; }, db = function (v) { return (v > 0 ? "+" : "") + v + " dB"; };
+    function up(fin) { if (ST.g) stMasterSet(ST.g); if (fin) stChanged(); }
+    var pre = sEl("div", "st-pre"); pre.appendChild(sEl("span", "", "Mastering"));
+    Object.keys(ST_MASTERS).forEach(function (k) { var b = sEl("button", "chip small", k); b.onclick = function () { stPush(); var s2 = ST_MASTERS[k]; m.eq = s2.eq.slice(); m.comp = s2.comp; m.ceil = s2.ceil; up(true); sPanel(); }; pre.appendChild(b); });
+    box.appendChild(pre);
+    var g = sEl("div", "st-fxg");
+    g.appendChild(sSlider("Bass", m.eq[0], -12, 12, 1, function (v, fin) { if (fin) stPush(); m.eq[0] = v; up(fin); }, db));
+    g.appendChild(sSlider("Mid", m.eq[1], -12, 12, 1, function (v, fin) { if (fin) stPush(); m.eq[1] = v; up(fin); }, db));
+    g.appendChild(sSlider("Treble", m.eq[2], -12, 12, 1, function (v, fin) { if (fin) stPush(); m.eq[2] = v; up(fin); }, db));
+    g.appendChild(sSlider("Glue compressor", m.comp, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); m.comp = v; up(fin); }, pc));
+    g.appendChild(sSlider("Limiter ceiling", m.ceil, -12, 0, 0.5, function (v, fin) { if (fin) stPush(); m.ceil = v; up(fin); }, db));
+    g.appendChild(sSlider("Echo repeats", m.fb, 0, 0.85, 0.05, function (v, fin) { if (fin) stPush(); m.fb = v; up(fin); }, pc));
+    g.appendChild(sSlider("Reverb size", m.size, 0.5, 2, 0.1, function (v, fin) { if (fin) stPush(); m.size = v; if (fin) up(true); }, function (v) { return v.toFixed(1) + "x"; }));
+    box.appendChild(g);
+    var rr = sEl("div", "st-pre"); rr.appendChild(sEl("span", "", "Reverb room"));
+    Object.keys(ST_ROOMS).forEach(function (k) { var b = sEl("button", "chip small" + (m.room === k ? " on" : ""), ST_ROOMS[k].n); b.onclick = function () { stPush(); m.room = k; up(true); sPanel(); }; rr.appendChild(b); });
+    box.appendChild(rr);
+    var chk = sEl("div", "st-tools"); chk.appendChild(sEl("h4", "", "Check the final level"));
+    chk.appendChild(sEl("p", "st-hint", "Renders the whole song and tells you how loud it is. Peak should stay below 0 dB. Streaming songs usually sit around -14 dB average level."));
+    var out = sEl("p", "st-hint"), cb = sEl("button", "cta", "Measure my song");
+    cb.onclick = function () { out.textContent = "Measuring..."; setTimeout(function () { stRender().then(function (b) { var r = stMeasure(b); out.innerHTML = "Peak <b>" + r.peak.toFixed(1) + " dB</b>, average level <b>" + r.rms.toFixed(1) + " dB</b>. " + (r.peak > -0.2 ? "Very hot: lower the master volume." : r.rms > -9 ? "Loud: may sound squashed." : r.rms < -22 ? "Quiet: raise the master or the compressor." : "Good level."); }); }, 30); };
+    chk.appendChild(cb); chk.appendChild(out); box.appendChild(chk);
+    p.appendChild(box);
   }
 
   /* ---------- audio clip tools: tune, clean up, split ---------- */
