@@ -119,3 +119,18 @@ On the instrument stage, the **Beat** button opens an optional backing beat: Roc
 The "Guitar" sound plays recorded notes of a classical guitar (University of Iowa Electronic Music Studios Musical Instrument Samples, prepared as single notes by Tonejs-Instruments, CC BY 3.0): every semitone from E2 to C5, shortened to 4.6 seconds each, about 1.2 MB in `public/samples/guitar/`. Notes above C5 are pitched up from C5, and the built-in synthesized guitar plays until the recordings load or if they cannot. They are cached for offline use and credited under Me > About.
 
 **Bass and chords:** in the Beat panel, "Add bass and chords" makes the beat follow a chord progression (I V vi IV, I vi IV V, vi IV I V, I IV I V, ii V I and a 12-bar blues) in any of the 12 keys. A bass line follows the kick drum of the chosen style and piano chords are played in the style's rhythm. The panel shows the chords with the current one highlighted, and which notes fit the key, so a learner can play a melody over it. The bass is generated in the browser, and the chords use the recorded grand piano.
+
+## Studio
+
+A separate app inside the app: Play tab > **Studio**. It opens full screen and does not touch the lessons, Play tab or Tools.
+
+- **Multitrack timeline** with drums, bass, grand piano, guitar, e-piano and audio tracks; zoom, loop, metronome, count-in, BPM, key and scale.
+- **Record your voice or an instrument** from the microphone onto an audio track (latency-compensated). Record keyboard, on-screen keys, drum pads or a **MIDI keyboard** onto note tracks.
+- **Piano roll / drum grid**: add, move, resize and delete notes, snap, tidy timing, transpose, copy to the next bar.
+- **Auto-tune**: finds the pitch of a sung note and moves it to the nearest note of the song key (strength and speed controls, undoable).
+- **Clip tools**: normalize, fade, reverse, noise gate, split, copy, delete, import audio files.
+- **Mixer and effects** per track: volume, pan, low cut, 3-band EQ, compressor, reverb, echo; presets (clean vocal, radio, telephone, big hall...), master limiter and level meter.
+- **Songs** are saved on the device (IndexedDB), with undo/redo. **Export** to WAV (offline render) or MIDI.
+- Computer keys: Space play/stop, Home rewind, Ctrl+Z / Ctrl+Y, Delete; Z..M and Q..U rows play the selected track, Up/Down change octave.
+
+Limits: recording needs microphone permission; Bluetooth headphones add delay (use wired); auto-tune suits one clear voice and is a basic pitch corrector, not a commercial plugin.

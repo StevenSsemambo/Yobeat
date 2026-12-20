@@ -1,6 +1,6 @@
   load();
   buildPlay();
-  buildKeys(); beatBuild();
+  buildKeys(); beatBuild(); buildStudio();
   buildLessons();
   buildTools();
   buildAcademy();
