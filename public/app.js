@@ -5422,56 +5422,128 @@
     }
     return best == null ? midi : best;
   }
-  /* Pitch correction: find each singing note, work out how far it is from the nearest note of the key,
-     then move it there with pitch-synchronous overlap-add (the classic way voice pitch shifters work). */
-  function stAutoTune(buf, o) {
-    var sr = buf.sampleRate, x = stMono(buf), N = x.length, hop = 256, f0 = stPitch(x, sr, hop), F = f0.length;
-    var shift = new Float32Array(F), cur2 = 0, alpha = o.speed <= 0 ? 1 : Math.max(0.03, 1 - o.speed * 0.97);
-    var med = new Float32Array(F);
+  /* ---------- voice tools ---------- */
+  /* analyse a recording once: the pitch of every frame (median-smoothed) */
+  function stAnalyze(buf) {
+    var sr = buf.sampleRate, x = stMono(buf), hop = 256, f0 = stPitch(x, sr, hop), F = f0.length, med = new Float32Array(F);
     for (var i = 0; i < F; i++) { var w = []; for (var k = -2; k <= 2; k++) if (f0[i + k] > 0) w.push(f0[i + k]); w.sort(function (a, b) { return a - b; }); med[i] = w.length >= 3 ? w[w.length >> 1] : 0; }
-    for (var j = 0; j < F; j++) {
-      var tgt = 0;
-      if (med[j] > 0) { var midi = 69 + 12 * Math.log(med[j] / 440) / Math.LN2; tgt = (stNearestNote(midi, o.key, o.scale) - midi) * o.strength; }
-      cur2 += (tgt - cur2) * (med[j] > 0 ? alpha : 0.5); shift[j] = med[j] > 0 ? cur2 : 0;
-      if (med[j] <= 0) cur2 *= 0.5;
-    }
-    /* analysis marks: one per pitch period, on the waveform peak */
-    var marks = [], pos = 0, T0 = 0;
+    return { sr: sr, x: x, N: x.length, hop: hop, F: F, med: med };
+  }
+  function stMidiOf(f) { return 69 + 12 * Math.log(f / 440) / Math.LN2; }
+  /* Pitch-synchronous overlap-add: moves pitch by shift[frame] semitones (and can stretch time) without changing the voice colour */
+  function stPsola(an, shift, stretch) {
+    stretch = stretch || 1;
+    var x = an.x, N = an.N, sr = an.sr, hop = an.hop, F = an.F, med = an.med, M = Math.max(1, Math.floor(N * stretch));
+    /* one analysis mark per pitch period, always on the same feature of the wave (same-sign peak) so grains line up */
+    var marks = [], pos = 0, T0 = 0, last = -1, sign = 1;
     function f0At(p) { var fi = Math.min(F - 1, Math.max(0, Math.round(p / hop))); return med[fi]; }
     while (pos < N) {
       var fr = f0At(pos);
       if (fr > 0) {
-        T0 = sr / fr; var lo = Math.floor(pos), hi = Math.min(N - 1, Math.floor(pos + T0 * 1.05)), bp = lo, bv = -1;
-        for (var s2 = lo; s2 <= hi; s2++) { var v = Math.abs(x[s2]); if (v > bv) { bv = v; bp = s2; } }
-        if (marks.length && bp - marks[marks.length - 1] < T0 * 0.6) bp = Math.floor(marks[marks.length - 1] + T0);
-        marks.push(bp); pos = bp + Math.max(8, T0 * 0.95);
-      } else pos += hop;
+        T0 = sr / fr; var bp, bv = -1e9, lo, hi;
+        if (last >= 0) {
+          lo = Math.max(0, Math.floor(last + 0.72 * T0)); hi = Math.min(N - 1, Math.floor(last + 1.28 * T0)); bp = Math.min(N - 1, Math.round(last + T0));
+          for (var s1 = lo; s1 <= hi; s1++) { var v1 = sign * x[s1]; if (v1 > bv) { bv = v1; bp = s1; } }
+        } else {
+          lo = Math.floor(pos); hi = Math.min(N - 1, Math.floor(pos + T0)); bp = lo;
+          for (var s2 = lo; s2 <= hi; s2++) { var v = Math.abs(x[s2]); if (v > bv) { bv = v; bp = s2; sign = x[s2] >= 0 ? 1 : -1; } }
+        }
+        marks.push(bp); last = bp; pos = bp + Math.max(8, T0 * 0.6);
+      } else { last = -1; pos += hop; }
     }
-    var out = new Float32Array(N), wsum = new Float32Array(N), ts = 0, mi = 0;
-    while (ts < N) {
-      var fi2 = Math.min(F - 1, Math.floor(ts / hop)), fr2 = med[fi2];
+    var out = new Float32Array(M), wsum = new Float32Array(M), ts = 0, mi = 0;
+    while (ts < M) {
+      var sp = ts / stretch, fi2 = Math.min(F - 1, Math.floor(sp / hop)), fr2 = med[fi2];
       if (fr2 > 0 && marks.length) {
-        var T = sr / fr2, rho = Math.pow(2, shift[fi2] / 12);
-        while (mi + 1 < marks.length && Math.abs(marks[mi + 1] - ts) <= Math.abs(marks[mi] - ts)) mi++;
-        while (mi > 0 && Math.abs(marks[mi - 1] - ts) < Math.abs(marks[mi] - ts)) mi--;
+        var T = sr / fr2, rho = Math.pow(2, (shift[fi2] || 0) / 12);
+        while (mi + 1 < marks.length && Math.abs(marks[mi + 1] - sp) <= Math.abs(marks[mi] - sp)) mi++;
+        while (mi > 0 && Math.abs(marks[mi - 1] - sp) < Math.abs(marks[mi] - sp)) mi--;
         var m0 = marks[mi], R = Math.max(16, Math.round(T));
         for (var q = -R; q < R; q++) {
-          var si = m0 + q, oi = Math.round(ts) + q; if (si < 0 || si >= N || oi < 0 || oi >= N) continue;
+          var si = m0 + q, oi = Math.round(ts) + q; if (si < 0 || si >= N || oi < 0 || oi >= M) continue;
           var wv = 0.5 * (1 + Math.cos(Math.PI * q / R)); out[oi] += x[si] * wv; wsum[oi] += wv;
         }
         ts += T / rho;
       } else {
-        var H = 128;
+        var H = 128, c0 = Math.round(sp);
         for (var q2 = -H; q2 < H; q2++) {
-          var oi2 = Math.round(ts) + q2; if (oi2 < 0 || oi2 >= N) continue;
-          var wv2 = 0.5 * (1 + Math.cos(Math.PI * q2 / H)); out[oi2] += x[oi2] * wv2; wsum[oi2] += wv2;
+          var oi2 = Math.round(ts) + q2, si2 = c0 + q2; if (oi2 < 0 || oi2 >= M || si2 < 0 || si2 >= N) continue;
+          var wv2 = 0.5 * (1 + Math.cos(Math.PI * q2 / H)); out[oi2] += x[si2] * wv2; wsum[oi2] += wv2;
         }
         ts += H;
       }
     }
-    var res = ctx.createBuffer(1, N, sr), od = res.getChannelData(0);
-    for (var z = 0; z < N; z++) od[z] = wsum[z] > 0.25 ? out[z] / wsum[z] : x[z];
+    var res = ctx.createBuffer(1, M, sr), od = res.getChannelData(0);
+    for (var z = 0; z < M; z++) od[z] = wsum[z] > 0.25 ? out[z] / wsum[z] : (z < N ? x[z] : 0);
     return res;
+  }
+  /* automatic pitch correction to the song key */
+  function stAutoTune(buf, o) {
+    var an = stAnalyze(buf), F = an.F, med = an.med, shift = new Float32Array(F), cur2 = 0, alpha = o.speed <= 0 ? 1 : Math.max(0.03, 1 - o.speed * 0.97);
+    for (var j = 0; j < F; j++) {
+      var tgt = 0;
+      if (med[j] > 0) { var midi = stMidiOf(med[j]); tgt = (stNearestNote(midi, o.key, o.scale) - midi) * o.strength; }
+      cur2 += (tgt - cur2) * (med[j] > 0 ? alpha : 0.5); shift[j] = med[j] > 0 ? cur2 : 0;
+      if (med[j] <= 0) cur2 *= 0.5;
+    }
+    return stPsola(an, shift, 1);
+  }
+  /* split a recording into sung notes: stretches of steady pitch */
+  function stSegments(an) {
+    var med = an.med, F = an.F, segs = [], cur = null, gap = 0;
+    for (var f = 0; f < F; f++) {
+      if (med[f] > 0) {
+        var m = stMidiOf(med[f]);
+        if (cur && Math.abs(m - cur.rm) < 0.9) { cur.b = f; cur.n++; cur.ms.push(m); cur.rm += (m - cur.rm) * 0.15; gap = 0; continue; }
+        if (cur) segs.push(cur);
+        cur = { a: f, b: f, n: 1, ms: [m], rm: m }; gap = 0;
+      } else if (cur) { gap++; if (gap > 8) { segs.push(cur); cur = null; } }
+    }
+    if (cur) segs.push(cur);
+    return segs.filter(function (s) { return s.n >= 5; }).map(function (s) {
+      var a = s.ms.slice().sort(function (x, y) { return x - y; }), md = a[a.length >> 1];
+      return { a: s.a, b: s.b, med: md, tgt: md };
+    });
+  }
+  /* turn the edited note targets into a per-frame shift curve.
+     flatten 0..1: 0 keeps the natural wobble (vibrato), 1 holds the note dead straight. speed: ms to glide to the new note. */
+  function stSegShift(an, segs, flatten, speedMs) {
+    var F = an.F, tg = new Float32Array(F), has = new Uint8Array(F), sh = new Float32Array(F), fd = an.hop / an.sr, alpha = 1 - Math.exp(-fd / Math.max(0.002, speedMs / 1000));
+    segs.forEach(function (sg) {
+      for (var f = sg.a; f <= sg.b && f < F; f++) if (an.med[f] > 0) { tg[f] = (sg.tgt - sg.med) + flatten * (sg.med - stMidiOf(an.med[f])); has[f] = 1; }
+    });
+    var cur2 = 0;
+    for (var i = 0; i < F; i++) { cur2 += (tg[i] - cur2) * (has[i] ? alpha : 0.5); sh[i] = has[i] ? cur2 : 0; }
+    return sh;
+  }
+  /* note a number of scale steps away (3rd = 2 steps, 5th = 4, octave = 7) */
+  function stDiatonic(m, key, scale, steps) {
+    var sc = ST_SCALES[scale]; if (!sc || sc.length !== 7) { sc = ST_SCALES.major; scale = "major"; }
+    var n0 = stNearestNote(m, key, scale), pc = ((n0 - key) % 12 + 12) % 12, idx = sc.indexOf(pc), base = n0 - sc[idx], tot = idx + steps, oct = Math.floor(tot / 7), i2 = ((tot % 7) + 7) % 7;
+    return base + oct * 12 + sc[i2];
+  }
+  function stHarmony(buf, an, segs, steps, key, scale) {
+    var hs = segs.map(function (sg) { return { a: sg.a, b: sg.b, med: sg.med, tgt: steps === 7 ? sg.med + 12 : steps === -7 ? sg.med - 12 : stDiatonic(sg.med, key, scale, steps) + (sg.med - Math.round(sg.med)) * 0 }; });
+    return stPsola(an, stSegShift(an, hs, 0, 40), 1);
+  }
+  /* a "double": the same take, a touch out of tune and drifting, to thicken a voice */
+  function stDouble(an, dir, seed) {
+    var F = an.F, sh = new Float32Array(F), ph = seed || 1.3;
+    for (var i = 0; i < F; i++) sh[i] = dir * 0.1 + 0.06 * Math.sin(i * 0.011 * ph + ph) + 0.03 * Math.sin(i * 0.037 * ph);
+    return stPsola(an, sh, 1);
+  }
+  function stResample(buf, r) {
+    var x = stMono(buf), n = Math.floor(x.length / r), b = ctx.createBuffer(1, n, buf.sampleRate), o = b.getChannelData(0);
+    for (var i = 0; i < n; i++) { var p = i * r, i0 = Math.floor(p), fr = p - i0; o[i] = (x[i0] || 0) * (1 - fr) + (x[i0 + 1] || 0) * fr; }
+    return b;
+  }
+  /* change the voice character (formants) without changing the pitch: -4 deeper ... +4 brighter / smaller */
+  function stFormantShift(buf, st) {
+    if (!st) return buf;
+    var r = Math.pow(2, st / 12), rb = stResample(buf, r), an = stAnalyze(rb), sh = new Float32Array(an.F).fill(-st);
+    var out = stPsola(an, sh, r);
+    if (out.length !== buf.length) { var fix = ctx.createBuffer(1, buf.length, buf.sampleRate); fix.getChannelData(0).set(out.getChannelData(0).subarray(0, buf.length)); return fix; }
+    return out;
   }
   function stMapBuf(b, fn) {
     var o = ctx.createBuffer(b.numberOfChannels, b.length, b.sampleRate);
@@ -5615,7 +5687,7 @@
       "</div>" +
       "<div class=\"st-main\"><div class=\"st-heads\" id=\"st-heads\"><div class=\"st-hin\" id=\"st-hin\"></div></div>" +
       "<div class=\"st-scroll\" id=\"st-scroll\"><div class=\"st-ghost\" id=\"st-ghost\"></div><canvas id=\"st-cv\"></canvas></div></div>" +
-      "<div class=\"st-tabs\" role=\"tablist\"><button data-tab=\"edit\">Edit</button><button data-tab=\"mixer\">Mixer</button><button data-tab=\"fx\">Effects</button><button data-tab=\"keys\">Keyboard</button><button data-tab=\"rec\">Record</button><button data-tab=\"auto\">Automate</button><span class=\"st-sp\"></span><label class=\"st-f\">Zoom<input id=\"st-zoom\" type=\"range\" min=\"16\" max=\"140\" value=\"48\"></label></div>" +
+      "<div class=\"st-tabs\" role=\"tablist\"><button data-tab=\"edit\">Edit</button><button data-tab=\"mixer\">Mixer</button><button data-tab=\"fx\">Effects</button><button data-tab=\"keys\">Keyboard</button><button data-tab=\"rec\">Record</button><button data-tab=\"auto\">Automate</button><button data-tab=\"pitch\">Voice</button><span class=\"st-sp\"></span><label class=\"st-f\">Zoom<input id=\"st-zoom\" type=\"range\" min=\"16\" max=\"140\" value=\"48\"></label></div>" +
       "<div class=\"st-panel\" id=\"st-panel\"></div>" +
       "<div class=\"st-toast\" role=\"status\"></div><div class=\"st-modal\" id=\"st-modal\" hidden></div>";
     document.body.appendChild(e); SU.el = e;
@@ -5695,7 +5767,7 @@
     }).then(go);
   }
   function sClose() {
-    stStop(); stSave();
+    stStop(); stSave(); sPrevStop();
     try { if (ST.proj) localStorage.setItem("yobeat-studio-last", ST.proj.id); } catch (e) {}
     SU.open = false; SU.el.hidden = true; document.body.classList.remove("stage-open"); cancelAnimationFrame(SU.raf);
   }
@@ -5830,7 +5902,7 @@
           c.fillStyle = "rgba(255,255,255,0.18)";
           if (fiPx > 1) { c.beginPath(); c.moveTo(x0, ly); c.lineTo(x0 + fiPx, ly); c.lineTo(x0, ly + lhh); c.fill(); }
           if (foPx > 1) { c.beginPath(); c.moveTo(x0 + wd, ly); c.lineTo(x0 + wd - foPx, ly); c.lineTo(x0 + wd, ly + lhh); c.fill(); }
-          if (sel && !k.mute) { c.fillStyle = "#fff"; [[x0 + 10 + fiPx], [x0 + wd - 10 - foPx]].forEach(function (h) { c.beginPath(); c.arc(h[0], ly + 7, 4, 0, 6.3); c.fill(); }); }
+          if (sel && !k.mute) { c.fillStyle = "#fff"; [[x0 + 13 + fiPx], [x0 + wd - 13 - foPx]].forEach(function (h) { c.beginPath(); c.arc(h[0], ly + 7, 4, 0, 6.3); c.fill(); }); }
           c.globalAlpha = 1;
         });
       } else if (t.notes.length) {
@@ -5885,8 +5957,8 @@
       var x0 = k.start * z - SU.scrollX, x1 = x0 + k.dur / spb * z, ly = 26 + ti * SU.lh - SU.scrollY + 4 + LN.map[k.id] * gap;
       if (p.y < ly || p.y > ly + gap || p.x < x0 - 4 || p.x > x1 + 4) return;
       var sel = SU.selClip === k.id, z2 = "B";
-      if (sel && !k.mute && Math.abs(p.y - (ly + 7)) < 10 && Math.abs(p.x - (x0 + 10 + (k.fi || 0) / spb * z)) < 10) z2 = "FI";
-      else if (sel && !k.mute && Math.abs(p.y - (ly + 7)) < 10 && Math.abs(p.x - (x1 - 10 - (k.fo || 0) / spb * z)) < 10) z2 = "FO";
+      if (sel && !k.mute && Math.abs(p.y - (ly + 7)) < 9 && Math.abs(p.x - (x0 + 13 + (k.fi || 0) / spb * z)) < 6) z2 = "FI";
+      else if (sel && !k.mute && Math.abs(p.y - (ly + 7)) < 9 && Math.abs(p.x - (x1 - 13 - (k.fo || 0) / spb * z)) < 6) z2 = "FO";
       else if (Math.abs(p.x - x0) < 7 && x1 - x0 > 24) z2 = "L";
       else if (Math.abs(p.x - x1) < 7 && x1 - x0 > 24) z2 = "R";
       if (!best || (!k.mute && best.c.mute) || sel) best = { c: k, z: z2 };
@@ -5923,7 +5995,7 @@
         }
         SU.selClip = null; sPanel(); sNeed(); return;
       }
-      SU.selClip = null; SU.tab = SU.tab === "mixer" || SU.tab === "fx" || SU.tab === "keys" || SU.tab === "rec" || SU.tab === "auto" ? SU.tab : "edit"; sPanel(); sNeed();
+      SU.selClip = null; SU.tab = SU.tab === "mixer" || SU.tab === "fx" || SU.tab === "keys" || SU.tab === "rec" || SU.tab === "auto" || SU.tab === "pitch" ? SU.tab : "edit"; sPanel(); sNeed();
       drag = { k: "seek2", x: p.x }; 
     });
     cv.addEventListener("pointermove", function (e) {
@@ -5941,8 +6013,8 @@
         k.start = Math.max(0, drag.s0 + d); d = k.start - drag.s0; k.off = drag.o0 + d * sp; k.dur = drag.d0 - d * sp; sNeed();
       } else if (drag.k === "trimR") {
         var k2 = drag.clip, sp2 = stSpb(), bf = ST.abuf[k2.buf]; k2.dur = Math.max(0.05, Math.min(bf ? bf.duration - k2.off : 1e9, drag.d0 + (beat - drag.b0) * sp2)); sNeed();
-      } else if (drag.k === "fi") { var k3 = drag.clip; k3.fi = Math.max(0, Math.min(k3.dur * 0.9, (beat - k3.start - 10 / ST.zoom) * stSpb())); sNeed(); }
-      else if (drag.k === "fo") { var k4 = drag.clip; k4.fo = Math.max(0, Math.min(k4.dur * 0.9, (stClipEnd(k4) - beat - 10 / ST.zoom) * stSpb())); sNeed(); }
+      } else if (drag.k === "fi") { var k3 = drag.clip; k3.fi = Math.max(0, Math.min(k3.dur * 0.9, (beat - k3.start - 13 / ST.zoom) * stSpb())); sNeed(); }
+      else if (drag.k === "fo") { var k4 = drag.clip; k4.fo = Math.max(0, Math.min(k4.dur * 0.9, (stClipEnd(k4) - beat - 13 / ST.zoom) * stSpb())); sNeed(); }
     });
     cv.addEventListener("pointerup", function () { if (drag && drag.k !== "seek" && drag.k !== "seek2" && drag.k !== "loop") { stChanged(); if (drag.k === "punch") { sFlags(); if (SU.tab === "rec") sPanel(); } else sPanel(true); } drag = null; });
     cv.addEventListener("dblclick", function () { SU.tab = "edit"; sPanel(); });
@@ -6002,6 +6074,7 @@
     else if (SU.tab === "keys") sKeys(p, t);
     else if (SU.tab === "rec") sRecord(p, t);
     else if (SU.tab === "auto") sAuto(p, t);
+    else if (SU.tab === "pitch") sPitch(p, t);
     else if (!t) p.appendChild(sEl("p", "st-hint", "Add a track to start."));
     else if (t.kind === "audio") sClipTools(p, t);
     else sRoll(p, t);
@@ -6169,7 +6242,16 @@
     var row = sEl("div", "row"), go = sEl("button", "cta", "Tune this recording"), rv = sEl("button", "chip", "Undo tuning");
     go.onclick = function () { run("Tuning", function (b) { return stAutoTune(b, { key: ST.proj.key, scale: ST.proj.scale, speed: o.speed, strength: o.strength }); }); };
     rv.onclick = function () { if (k.orig && ST.abuf[k.orig]) { stPush(); var same = ST.abuf[k.orig].length === ST.abuf[k.buf].length; k.buf = k.orig; if (!same) { k.dur = ST.abuf[k.buf].duration; k.off = 0; } SU.peaks = {}; sNeed(); sPanel(); } };
-    row.appendChild(go); row.appendChild(rv); tune.appendChild(row); box.appendChild(tune);
+    row.appendChild(go); row.appendChild(rv); tune.appendChild(row);
+    var pr = sEl("div", "row"), ph = sEl("button", "chip small", "Hear original"), pt = sEl("button", "chip small", "Hear tuned (preview)"), ps = sEl("button", "chip small", "Stop");
+    ph.onclick = function () { sPlayBuf(ST.abuf[k.buf], k.off, k.dur); };
+    pt.onclick = function () {
+      pt.textContent = "Tuning..."; var key = JSON.stringify([k.buf, o]);
+      setTimeout(function () { try { if (!SU.tp || SU.tp.key !== key) SU.tp = { key: key, buf: stAutoTune(ST.abuf[k.buf], { key: ST.proj.key, scale: ST.proj.scale, speed: o.speed, strength: o.strength }) }; sPlayBuf(SU.tp.buf, k.off, k.dur); } catch (e) { sToast("Could not preview this recording."); } pt.textContent = "Hear tuned (preview)"; }, 20);
+    };
+    ps.onclick = sPrevStop; pr.appendChild(ph); pr.appendChild(pt); pr.appendChild(ps); tune.appendChild(pr);
+    tune.appendChild(sEl("p", "st-hint", "For control over each note, use the <b>Voice</b> tab."));
+    box.appendChild(tune);
     var tools = sEl("div", "st-tools"); tools.appendChild(sEl("h4", "", "Clean up"));
     var r2 = sEl("div", "row");
     [["Normalize", function () { run("Normalizing", stNormalize); }], ["Reverse", function () { run("Reversing", stReverse); }],
@@ -6197,6 +6279,153 @@
      ["Remove muted takes", function () { stPush(); t.clips = t.clips.filter(function (o) { return !o.mute; }); SU.selClip = k.mute ? null : k.id; sNeed(); sPanel(); }, t.clips.some(function (o) { return o.mute; })]
     ].forEach(function (x) { if (!x[2]) return; var b = sEl("button", "chip small", x[0]); b.onclick = x[1]; r3.appendChild(b); });
     ed.appendChild(r3); box.appendChild(ed); p.appendChild(box);
+  }
+
+  /* ---------- listening to a recording before changing it ---------- */
+  function sPrevStop() { if (SU.psrc) { try { SU.psrc.stop(); } catch (e) {} SU.psrc = null; } }
+  function sPlayBuf(buf, off, dur) {
+    if (!buf) return; sPrevStop(); if (ST.playing) stStop(true);
+    stEnsure(); var s2 = ctx.createBufferSource(), g = ctx.createGain(); s2.buffer = buf; g.gain.value = 0.9; s2.connect(g); g.connect(ctx.destination);
+    s2.start(0, Math.min(off || 0, buf.duration - 0.01), Math.max(0.05, dur || buf.duration)); SU.psrc = s2; s2.onended = function () { if (SU.psrc === s2) SU.psrc = null; };
+  }
+
+  /* ---------- voice tab: note-by-note pitch editor, doubles, harmonies, voice character ---------- */
+  var SP_KW = 46, SP_TOP = 16, SP_RH = 16;
+  function sPitchData(k) {
+    if (SU.pa && SU.pa.buf === k.buf) return SU.pa;
+    var an = stAnalyze(ST.abuf[k.buf]), segs = stSegments(an), lo = 127, hi = 0;
+    segs.forEach(function (g) { lo = Math.min(lo, g.med); hi = Math.max(hi, g.med); });
+    if (!segs.length) { lo = 55; hi = 72; }
+    SU.pa = { buf: k.buf, an: an, segs: segs, lo: Math.floor(lo) - 4, hi: Math.ceil(hi) + 4, sel: null, flat: 0.7, speed: 30, snap: true, pz: 110 };
+    return SU.pa;
+  }
+  function sPitch(p, t) {
+    if (!t || t.kind !== "audio") { p.appendChild(sEl("p", "st-hint", "Select an audio track with a recording (a voice or any single melody) to correct its pitch note by note.")); return; }
+    var k = sClip();
+    if (!k) { p.appendChild(sEl("p", "st-hint", "Click a recording on the timeline, then open this tab. Every sung note is found automatically and shown here.")); return; }
+    var busy = sEl("div", "st-busy", "Listening to the recording..."); p.appendChild(busy);
+    setTimeout(function () {
+      var D; try { D = sPitchData(k); } catch (e) { busy.textContent = "This recording could not be analysed."; return; }
+      busy.remove();
+      sPitchUI(p, t, k, D);
+    }, 20);
+  }
+  function sPitchUI(p, t, k, D) {
+    SU.roll = null;
+    var bar = sEl("div", "st-rbar");
+    function act(label, fn, cls) { var b = sEl("button", "chip small" + (cls ? " " + cls : ""), label); b.onclick = fn; bar.appendChild(b); return b; }
+    var key = ST.proj.key, scale = ST.proj.scale;
+    function drawAll() { sPitchDraw(); }
+    act("Snap all to key", function () { D.segs.forEach(function (g) { g.tgt = stNearestNote(g.med, key, scale); }); drawAll(); });
+    act("Snap selected", function () { if (D.sel) { D.sel.tgt = stNearestNote(D.sel.med, key, scale); drawAll(); } });
+    act("\u2212 semitone", function () { if (D.sel) { D.sel.tgt -= 1; drawAll(); } });
+    act("+ semitone", function () { if (D.sel) { D.sel.tgt += 1; drawAll(); } });
+    act("Reset all", function () { D.segs.forEach(function (g) { g.tgt = g.med; }); drawAll(); });
+    var sn = act(D.snap ? "Snap to key: on" : "Snap to key: off", function () { D.snap = !D.snap; sn.textContent = D.snap ? "Snap to key: on" : "Snap to key: off"; sn.classList.toggle("on", D.snap); }, D.snap ? "on" : "");
+    p.appendChild(bar);
+    p.appendChild(sEl("p", "st-hint", "Each block is a sung note. The <b>outline</b> is how it was sung and the <b>solid block</b> is where it will go. Drag a block up or down. Double-click a block to reset it."));
+    var sl = sEl("div", "st-fxg");
+    sl.appendChild(sSlider("Straighten wobble", Math.round(D.flat * 100), 0, 100, 1, function (v) { D.flat = v / 100; drawAll(); }, function (v) { return v < 30 ? v + "% (keeps vibrato)" : v + "%"; }));
+    sl.appendChild(sSlider("Glide time", D.speed, 5, 250, 5, function (v) { D.speed = v; drawAll(); }, function (v) { return v + " ms"; }));
+    p.appendChild(sl);
+    var wrap = sEl("div", "st-rwrap"), scr = sEl("div", "st-rscroll st-pscroll"), gh = sEl("div", "st-ghost"), cv = sEl("canvas");
+    scr.appendChild(gh); scr.appendChild(cv); wrap.appendChild(scr); p.appendChild(wrap);
+    var rows = D.hi - D.lo + 1, dur = ST.abuf[k.buf].duration;
+    SU.pe = { cv: cv, scr: scr, gh: gh, sx: 0, sy: 0, D: D, k: k };
+    function size() {
+      var dpr = window.devicePixelRatio || 1, w = scr.clientWidth, h = scr.clientHeight;
+      gh.style.width = (SP_KW + dur * D.pz + 60) + "px"; gh.style.height = (SP_TOP + rows * SP_RH + 8) + "px";
+      cv.style.width = w + "px"; cv.style.height = h + "px"; cv.width = Math.floor(w * dpr); cv.height = Math.floor(h * dpr); sPitchDraw();
+    }
+    scr.addEventListener("scroll", function () { SU.pe.sx = scr.scrollLeft; SU.pe.sy = scr.scrollTop; sPitchDraw(); });
+    setTimeout(function () { size(); scr.scrollLeft = 0; var mid = D.segs.length ? D.segs.reduce(function (a, g) { return a + g.med; }, 0) / D.segs.length : 62; scr.scrollTop = Math.max(0, (D.hi - mid) * SP_RH - scr.clientHeight / 2 + SP_TOP); SU.pe.sy = scr.scrollTop; sPitchDraw(); }, 0);
+    sPitchPointer(cv);
+    var row = sEl("div", "row"), hearO = sEl("button", "chip small", "Hear original"), hearC = sEl("button", "chip small", "Hear corrected"), stp = sEl("button", "chip small", "Stop"), ap = sEl("button", "cta", "Apply to recording");
+    function corrected() { return stPsola(D.an, stSegShift(D.an, D.segs, D.flat, D.speed), 1); }
+    hearO.onclick = function () { sPlayBuf(ST.abuf[k.buf], k.off, k.dur); };
+    hearC.onclick = function () { hearC.textContent = "Working..."; setTimeout(function () { try { sPlayBuf(corrected(), k.off, k.dur); } catch (e) { sToast("Could not preview."); } hearC.textContent = "Hear corrected"; }, 20); };
+    stp.onclick = sPrevStop;
+    ap.onclick = function () { ap.textContent = "Applying..."; setTimeout(function () { try { stPush(); if (!k.orig) k.orig = k.buf; stReplaceBuf(k, corrected()); SU.peaks = {}; SU.pa = null; SU.tp = null; sNeed(); sToast("Pitch corrected. Undo brings the original back."); } catch (e) { sToast("That did not work on this recording."); } sPanel(); }, 30); };
+    row.appendChild(hearO); row.appendChild(hearC); row.appendChild(stp); row.appendChild(ap); p.appendChild(row);
+    sVoiceFx(p, t, k, D);
+  }
+  function sNewVoiceTrack(src, label, buf, pan, vol, nudgeSec) {
+    var nt = stNewTrack("audio"), id = stId(); nt.name = label; nt.pan = pan; nt.vol = vol; nt.fx.rev = Math.max(nt.fx.rev, 0.1); ST.abuf[id] = buf;
+    nt.clips.push({ id: stId(), buf: id, start: src.start + (nudgeSec || 0) * ST.proj.bpm / 60, off: src.off, dur: Math.min(src.dur, buf.duration - src.off), gain: 1, fi: src.fi || 0, fo: src.fo || 0 });
+    ST.proj.tracks.push(nt); return nt;
+  }
+  function sVoiceFx(p, t, k, D) {
+    var box = sEl("div", "st-tools"); box.appendChild(sEl("h4", "", "Voice extras"));
+    box.appendChild(sEl("p", "st-hint", "These make new tracks from this recording and leave it untouched."));
+    var busy = sEl("div", "st-busy"); busy.hidden = true; box.appendChild(busy);
+    function work(label, fn) { busy.hidden = false; busy.textContent = label + "..."; setTimeout(function () { try { stPush(); fn(); stRebuild(); stChanged(); sHeads(); sSize(); sNeed(); } catch (e) { sToast("That did not work on this recording."); } busy.hidden = true; sPanel(); }, 30); }
+    var r1 = sEl("div", "row"), dbl = sEl("button", "chip", "Thicken with doubles");
+    dbl.title = "Two copies, slightly out of tune and time, panned left and right";
+    dbl.onclick = function () { work("Making doubles", function () { sNewVoiceTrack(k, t.name + " double L", stDouble(D.an, 1, 1.3), -0.7, 0.45, 0.014); sNewVoiceTrack(k, t.name + " double R", stDouble(D.an, -1, 2.1), 0.7, 0.45, 0.022); }); };
+    r1.appendChild(dbl); box.appendChild(r1);
+    var r2 = sEl("div", "row"), hs = sEl("select"), HM = [["3rd above", 2, 0.4], ["3rd below", -2, -0.4], ["5th above", 4, 0.5], ["5th below", -4, -0.5], ["Octave up", 7, 0.3], ["Octave down", -7, -0.3]];
+    hs.setAttribute("aria-label", "Harmony interval"); HM.forEach(function (x, i) { var o = sEl("option", "", x[0]); o.value = i; hs.appendChild(o); });
+    var hb = sEl("button", "chip", "Add harmony track");
+    hb.onclick = function () { var h = HM[Number(hs.value)]; work("Making harmony", function () { sNewVoiceTrack(k, t.name + " harmony (" + h[0] + ")", stHarmony(ST.abuf[k.buf], D.an, D.segs, h[1], ST.proj.key, ST.proj.scale), h[2], 0.55, 0); }); };
+    r2.appendChild(sEl("span", "st-f", "Harmony")); r2.appendChild(hs); r2.appendChild(hb); box.appendChild(r2);
+    box.appendChild(sEl("p", "st-hint", "Harmonies follow the song key (" + ST_NOTE[ST.proj.key] + " " + ST.proj.scale + ") note by note. Set the key at the top first. They work best on a clean, single voice."));
+    var fv = 0, r3 = sEl("div", "row");
+    r3.appendChild(sSlider("Voice character", 0, -4, 4, 1, function (v) { fv = v; }, function (v) { return v === 0 ? "Natural" : v < 0 ? "Deeper " + v : "Brighter +" + v; }));
+    var fb = sEl("button", "chip", "Apply voice character");
+    fb.onclick = function () { if (!fv) return; busy.hidden = false; busy.textContent = "Changing voice..."; setTimeout(function () { try { stPush(); if (!k.orig) k.orig = k.buf; stReplaceBuf(k, stFormantShift(ST.abuf[k.buf], fv)); SU.peaks = {}; SU.pa = null; sNeed(); } catch (e) { sToast("That did not work on this recording."); } busy.hidden = true; sPanel(); }, 30); };
+    r3.appendChild(fb); box.appendChild(r3);
+    p.appendChild(box);
+  }
+  function sPitchY(m) { var P = SU.pe; return SP_TOP + (P.D.hi - m) * SP_RH - P.sy + SP_RH / 2; }
+  function sPitchDraw() {
+    var P = SU.pe; if (!P || !P.cv.isConnected) return;
+    var D = P.D, c = P.cv.getContext("2d"), dpr = window.devicePixelRatio || 1, W = P.cv.width / dpr, H = P.cv.height / dpr, pz = D.pz, sx = P.sx, an = D.an, fd = an.hop / an.sr, k = P.k;
+    var pcs = ST_SCALES[ST.proj.scale] || ST_SCALES.chromatic, key = ST.proj.key, black = [1, 3, 6, 8, 10];
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.fillStyle = "#0B1411"; c.fillRect(0, 0, W, H);
+    for (var m = D.hi; m >= D.lo; m--) {
+      var y = SP_TOP + (D.hi - m) * SP_RH - P.sy; if (y + SP_RH < SP_TOP || y > H) continue;
+      var pc = ((m % 12) + 12) % 12, ins = pcs.indexOf(((m - key) % 12 + 12) % 12) >= 0;
+      c.fillStyle = ins ? (black.indexOf(pc) >= 0 ? "#142a22" : "#17332a") : (black.indexOf(pc) >= 0 ? "#0a100e" : "#0d1613"); c.fillRect(SP_KW, y, W - SP_KW, SP_RH - 1);
+    }
+    var dur = an.N / an.sr;
+    c.fillStyle = "rgba(0,0,0,0.5)"; c.fillRect(SP_KW, SP_TOP, Math.max(0, k.off * pz - sx), H); var ex = SP_KW + (k.off + k.dur) * pz - sx; if (ex < W) c.fillRect(Math.max(SP_KW, ex), SP_TOP, W, H);
+    c.font = "10px ui-monospace, monospace";
+    for (var s2 = 0; s2 <= Math.ceil(dur); s2++) { var gx = SP_KW + s2 * pz - sx; if (gx < SP_KW || gx > W) continue; c.fillStyle = "rgba(255,255,255,0.1)"; c.fillRect(gx, SP_TOP, 1, H); c.fillStyle = "#9DB1A7"; c.fillText(s2 + "s", gx + 3, 11); }
+    /* detected pitch line */
+    c.strokeStyle = "rgba(255,255,255,0.45)"; c.lineWidth = 1.2; c.beginPath(); var pen = false;
+    for (var f = 0; f < an.F; f++) { var xx = SP_KW + f * fd * pz - sx; if (xx < SP_KW - 4 || xx > W + 4) { pen = false; continue; } if (an.med[f] > 0) { var yy = sPitchY(stMidiOf(an.med[f])); if (!pen) { c.moveTo(xx, yy); pen = true; } else c.lineTo(xx, yy); } else pen = false; }
+    c.stroke();
+    /* corrected pitch line */
+    var sh = stSegShift(an, D.segs, D.flat, D.speed); c.strokeStyle = "#FFD54A"; c.lineWidth = 1.6; c.beginPath(); pen = false;
+    for (var f2 = 0; f2 < an.F; f2++) { var x2 = SP_KW + f2 * fd * pz - sx; if (x2 < SP_KW - 4 || x2 > W + 4) { pen = false; continue; } if (an.med[f2] > 0 && sh[f2] !== undefined) { var y2 = sPitchY(stMidiOf(an.med[f2]) + sh[f2]); if (!pen) { c.moveTo(x2, y2); pen = true; } else c.lineTo(x2, y2); } else pen = false; }
+    c.stroke();
+    D.segs.forEach(function (g) {
+      var x0 = SP_KW + g.a * fd * pz - sx, wd = Math.max(4, (g.b - g.a + 1) * fd * pz); if (x0 + wd < SP_KW || x0 > W) return;
+      var yo = sPitchY(g.med), yt = sPitchY(g.tgt), changed = Math.abs(g.tgt - g.med) > 0.05;
+      c.strokeStyle = "#9DB1A7"; c.lineWidth = 1; c.strokeRect(x0, yo - 5, wd, 10);
+      if (changed) { c.strokeStyle = "rgba(255,213,74,0.5)"; c.beginPath(); c.moveTo(x0 + wd / 2, yo); c.lineTo(x0 + wd / 2, yt); c.stroke(); }
+      c.fillStyle = changed ? "#FFD54A" : "rgba(232,236,233,0.35)"; c.fillRect(x0, yt - 6, wd, 12);
+      if (g === D.sel) { c.strokeStyle = "#fff"; c.lineWidth = 2; c.strokeRect(x0 - 1, yt - 7, wd + 2, 14); }
+    });
+    c.fillStyle = "#101C17"; c.fillRect(0, 0, SP_KW, H);
+    c.fillStyle = "#9DB1A7"; c.font = "10px ui-monospace, monospace";
+    for (var m2 = D.hi; m2 >= D.lo; m2--) { var y3 = SP_TOP + (D.hi - m2) * SP_RH - P.sy; if (y3 + SP_RH < SP_TOP || y3 > H) continue; var pc2 = ((m2 % 12) + 12) % 12; if (pcs.indexOf(((m2 - key) % 12 + 12) % 12) >= 0 || pc2 === 0) c.fillText(ST_NOTE[pc2] + (Math.floor(m2 / 12) - 1), 4, y3 + 12); }
+  }
+  function sPitchPointer(cv) {
+    var drag = null;
+    function pt(e) { var r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+    function hit(p) {
+      var P = SU.pe, D = P.D, an = D.an, fd = an.hop / an.sr, best = null;
+      D.segs.forEach(function (g) { var x0 = SP_KW + g.a * fd * D.pz - P.sx, wd = Math.max(4, (g.b - g.a + 1) * fd * D.pz); if (p.x >= x0 && p.x <= x0 + wd && (Math.abs(p.y - sPitchY(g.tgt)) < 9 || Math.abs(p.y - sPitchY(g.med)) < 9)) best = g; });
+      return best;
+    }
+    cv.addEventListener("pointerdown", function (e) { var P = SU.pe, p = pt(e), g = hit(p); if (!g) { P.D.sel = null; sPitchDraw(); return; } cv.setPointerCapture(e.pointerId); P.D.sel = g; drag = g; sPitchDraw(); });
+    cv.addEventListener("pointermove", function (e) {
+      if (!drag) return; var P = SU.pe, D = P.D, p = pt(e), m = D.hi - (p.y + P.sy - SP_TOP - SP_RH / 2) / SP_RH;
+      drag.tgt = D.snap ? stNearestNote(m, ST.proj.key, ST.proj.scale) : Math.round(m * 4) / 4; sPitchDraw();
+    });
+    cv.addEventListener("pointerup", function () { drag = null; });
+    cv.addEventListener("dblclick", function (e) { var g = hit(pt(e)); if (g) { g.tgt = g.med; sPitchDraw(); } });
   }
 
   /* ---------- record panel: input, monitoring, punch in and out, takes ---------- */

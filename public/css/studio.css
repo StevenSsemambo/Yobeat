@@ -131,3 +131,6 @@
 .st-ins-h { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 .st-ins-h b { flex: 1; }
 .st-mix { overflow-x: auto; padding-bottom: 6px; }
+
+.st-pscroll { height: 230px; }
+.st-tools .st-fxg { margin-top: 6px; }

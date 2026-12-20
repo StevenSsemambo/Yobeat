@@ -761,56 +761,128 @@
     }
     return best == null ? midi : best;
   }
-  /* Pitch correction: find each singing note, work out how far it is from the nearest note of the key,
-     then move it there with pitch-synchronous overlap-add (the classic way voice pitch shifters work). */
-  function stAutoTune(buf, o) {
-    var sr = buf.sampleRate, x = stMono(buf), N = x.length, hop = 256, f0 = stPitch(x, sr, hop), F = f0.length;
-    var shift = new Float32Array(F), cur2 = 0, alpha = o.speed <= 0 ? 1 : Math.max(0.03, 1 - o.speed * 0.97);
-    var med = new Float32Array(F);
+  /* ---------- voice tools ---------- */
+  /* analyse a recording once: the pitch of every frame (median-smoothed) */
+  function stAnalyze(buf) {
+    var sr = buf.sampleRate, x = stMono(buf), hop = 256, f0 = stPitch(x, sr, hop), F = f0.length, med = new Float32Array(F);
     for (var i = 0; i < F; i++) { var w = []; for (var k = -2; k <= 2; k++) if (f0[i + k] > 0) w.push(f0[i + k]); w.sort(function (a, b) { return a - b; }); med[i] = w.length >= 3 ? w[w.length >> 1] : 0; }
-    for (var j = 0; j < F; j++) {
-      var tgt = 0;
-      if (med[j] > 0) { var midi = 69 + 12 * Math.log(med[j] / 440) / Math.LN2; tgt = (stNearestNote(midi, o.key, o.scale) - midi) * o.strength; }
-      cur2 += (tgt - cur2) * (med[j] > 0 ? alpha : 0.5); shift[j] = med[j] > 0 ? cur2 : 0;
-      if (med[j] <= 0) cur2 *= 0.5;
-    }
-    /* analysis marks: one per pitch period, on the waveform peak */
-    var marks = [], pos = 0, T0 = 0;
+    return { sr: sr, x: x, N: x.length, hop: hop, F: F, med: med };
+  }
+  function stMidiOf(f) { return 69 + 12 * Math.log(f / 440) / Math.LN2; }
+  /* Pitch-synchronous overlap-add: moves pitch by shift[frame] semitones (and can stretch time) without changing the voice colour */
+  function stPsola(an, shift, stretch) {
+    stretch = stretch || 1;
+    var x = an.x, N = an.N, sr = an.sr, hop = an.hop, F = an.F, med = an.med, M = Math.max(1, Math.floor(N * stretch));
+    /* one analysis mark per pitch period, always on the same feature of the wave (same-sign peak) so grains line up */
+    var marks = [], pos = 0, T0 = 0, last = -1, sign = 1;
     function f0At(p) { var fi = Math.min(F - 1, Math.max(0, Math.round(p / hop))); return med[fi]; }
     while (pos < N) {
       var fr = f0At(pos);
       if (fr > 0) {
-        T0 = sr / fr; var lo = Math.floor(pos), hi = Math.min(N - 1, Math.floor(pos + T0 * 1.05)), bp = lo, bv = -1;
-        for (var s2 = lo; s2 <= hi; s2++) { var v = Math.abs(x[s2]); if (v > bv) { bv = v; bp = s2; } }
-        if (marks.length && bp - marks[marks.length - 1] < T0 * 0.6) bp = Math.floor(marks[marks.length - 1] + T0);
-        marks.push(bp); pos = bp + Math.max(8, T0 * 0.95);
-      } else pos += hop;
+        T0 = sr / fr; var bp, bv = -1e9, lo, hi;
+        if (last >= 0) {
+          lo = Math.max(0, Math.floor(last + 0.72 * T0)); hi = Math.min(N - 1, Math.floor(last + 1.28 * T0)); bp = Math.min(N - 1, Math.round(last + T0));
+          for (var s1 = lo; s1 <= hi; s1++) { var v1 = sign * x[s1]; if (v1 > bv) { bv = v1; bp = s1; } }
+        } else {
+          lo = Math.floor(pos); hi = Math.min(N - 1, Math.floor(pos + T0)); bp = lo;
+          for (var s2 = lo; s2 <= hi; s2++) { var v = Math.abs(x[s2]); if (v > bv) { bv = v; bp = s2; sign = x[s2] >= 0 ? 1 : -1; } }
+        }
+        marks.push(bp); last = bp; pos = bp + Math.max(8, T0 * 0.6);
+      } else { last = -1; pos += hop; }
     }
-    var out = new Float32Array(N), wsum = new Float32Array(N), ts = 0, mi = 0;
-    while (ts < N) {
-      var fi2 = Math.min(F - 1, Math.floor(ts / hop)), fr2 = med[fi2];
+    var out = new Float32Array(M), wsum = new Float32Array(M), ts = 0, mi = 0;
+    while (ts < M) {
+      var sp = ts / stretch, fi2 = Math.min(F - 1, Math.floor(sp / hop)), fr2 = med[fi2];
       if (fr2 > 0 && marks.length) {
-        var T = sr / fr2, rho = Math.pow(2, shift[fi2] / 12);
-        while (mi + 1 < marks.length && Math.abs(marks[mi + 1] - ts) <= Math.abs(marks[mi] - ts)) mi++;
-        while (mi > 0 && Math.abs(marks[mi - 1] - ts) < Math.abs(marks[mi] - ts)) mi--;
+        var T = sr / fr2, rho = Math.pow(2, (shift[fi2] || 0) / 12);
+        while (mi + 1 < marks.length && Math.abs(marks[mi + 1] - sp) <= Math.abs(marks[mi] - sp)) mi++;
+        while (mi > 0 && Math.abs(marks[mi - 1] - sp) < Math.abs(marks[mi] - sp)) mi--;
         var m0 = marks[mi], R = Math.max(16, Math.round(T));
         for (var q = -R; q < R; q++) {
-          var si = m0 + q, oi = Math.round(ts) + q; if (si < 0 || si >= N || oi < 0 || oi >= N) continue;
+          var si = m0 + q, oi = Math.round(ts) + q; if (si < 0 || si >= N || oi < 0 || oi >= M) continue;
           var wv = 0.5 * (1 + Math.cos(Math.PI * q / R)); out[oi] += x[si] * wv; wsum[oi] += wv;
         }
         ts += T / rho;
       } else {
-        var H = 128;
+        var H = 128, c0 = Math.round(sp);
         for (var q2 = -H; q2 < H; q2++) {
-          var oi2 = Math.round(ts) + q2; if (oi2 < 0 || oi2 >= N) continue;
-          var wv2 = 0.5 * (1 + Math.cos(Math.PI * q2 / H)); out[oi2] += x[oi2] * wv2; wsum[oi2] += wv2;
+          var oi2 = Math.round(ts) + q2, si2 = c0 + q2; if (oi2 < 0 || oi2 >= M || si2 < 0 || si2 >= N) continue;
+          var wv2 = 0.5 * (1 + Math.cos(Math.PI * q2 / H)); out[oi2] += x[si2] * wv2; wsum[oi2] += wv2;
         }
         ts += H;
       }
     }
-    var res = ctx.createBuffer(1, N, sr), od = res.getChannelData(0);
-    for (var z = 0; z < N; z++) od[z] = wsum[z] > 0.25 ? out[z] / wsum[z] : x[z];
+    var res = ctx.createBuffer(1, M, sr), od = res.getChannelData(0);
+    for (var z = 0; z < M; z++) od[z] = wsum[z] > 0.25 ? out[z] / wsum[z] : (z < N ? x[z] : 0);
     return res;
+  }
+  /* automatic pitch correction to the song key */
+  function stAutoTune(buf, o) {
+    var an = stAnalyze(buf), F = an.F, med = an.med, shift = new Float32Array(F), cur2 = 0, alpha = o.speed <= 0 ? 1 : Math.max(0.03, 1 - o.speed * 0.97);
+    for (var j = 0; j < F; j++) {
+      var tgt = 0;
+      if (med[j] > 0) { var midi = stMidiOf(med[j]); tgt = (stNearestNote(midi, o.key, o.scale) - midi) * o.strength; }
+      cur2 += (tgt - cur2) * (med[j] > 0 ? alpha : 0.5); shift[j] = med[j] > 0 ? cur2 : 0;
+      if (med[j] <= 0) cur2 *= 0.5;
+    }
+    return stPsola(an, shift, 1);
+  }
+  /* split a recording into sung notes: stretches of steady pitch */
+  function stSegments(an) {
+    var med = an.med, F = an.F, segs = [], cur = null, gap = 0;
+    for (var f = 0; f < F; f++) {
+      if (med[f] > 0) {
+        var m = stMidiOf(med[f]);
+        if (cur && Math.abs(m - cur.rm) < 0.9) { cur.b = f; cur.n++; cur.ms.push(m); cur.rm += (m - cur.rm) * 0.15; gap = 0; continue; }
+        if (cur) segs.push(cur);
+        cur = { a: f, b: f, n: 1, ms: [m], rm: m }; gap = 0;
+      } else if (cur) { gap++; if (gap > 8) { segs.push(cur); cur = null; } }
+    }
+    if (cur) segs.push(cur);
+    return segs.filter(function (s) { return s.n >= 5; }).map(function (s) {
+      var a = s.ms.slice().sort(function (x, y) { return x - y; }), md = a[a.length >> 1];
+      return { a: s.a, b: s.b, med: md, tgt: md };
+    });
+  }
+  /* turn the edited note targets into a per-frame shift curve.
+     flatten 0..1: 0 keeps the natural wobble (vibrato), 1 holds the note dead straight. speed: ms to glide to the new note. */
+  function stSegShift(an, segs, flatten, speedMs) {
+    var F = an.F, tg = new Float32Array(F), has = new Uint8Array(F), sh = new Float32Array(F), fd = an.hop / an.sr, alpha = 1 - Math.exp(-fd / Math.max(0.002, speedMs / 1000));
+    segs.forEach(function (sg) {
+      for (var f = sg.a; f <= sg.b && f < F; f++) if (an.med[f] > 0) { tg[f] = (sg.tgt - sg.med) + flatten * (sg.med - stMidiOf(an.med[f])); has[f] = 1; }
+    });
+    var cur2 = 0;
+    for (var i = 0; i < F; i++) { cur2 += (tg[i] - cur2) * (has[i] ? alpha : 0.5); sh[i] = has[i] ? cur2 : 0; }
+    return sh;
+  }
+  /* note a number of scale steps away (3rd = 2 steps, 5th = 4, octave = 7) */
+  function stDiatonic(m, key, scale, steps) {
+    var sc = ST_SCALES[scale]; if (!sc || sc.length !== 7) { sc = ST_SCALES.major; scale = "major"; }
+    var n0 = stNearestNote(m, key, scale), pc = ((n0 - key) % 12 + 12) % 12, idx = sc.indexOf(pc), base = n0 - sc[idx], tot = idx + steps, oct = Math.floor(tot / 7), i2 = ((tot % 7) + 7) % 7;
+    return base + oct * 12 + sc[i2];
+  }
+  function stHarmony(buf, an, segs, steps, key, scale) {
+    var hs = segs.map(function (sg) { return { a: sg.a, b: sg.b, med: sg.med, tgt: steps === 7 ? sg.med + 12 : steps === -7 ? sg.med - 12 : stDiatonic(sg.med, key, scale, steps) + (sg.med - Math.round(sg.med)) * 0 }; });
+    return stPsola(an, stSegShift(an, hs, 0, 40), 1);
+  }
+  /* a "double": the same take, a touch out of tune and drifting, to thicken a voice */
+  function stDouble(an, dir, seed) {
+    var F = an.F, sh = new Float32Array(F), ph = seed || 1.3;
+    for (var i = 0; i < F; i++) sh[i] = dir * 0.1 + 0.06 * Math.sin(i * 0.011 * ph + ph) + 0.03 * Math.sin(i * 0.037 * ph);
+    return stPsola(an, sh, 1);
+  }
+  function stResample(buf, r) {
+    var x = stMono(buf), n = Math.floor(x.length / r), b = ctx.createBuffer(1, n, buf.sampleRate), o = b.getChannelData(0);
+    for (var i = 0; i < n; i++) { var p = i * r, i0 = Math.floor(p), fr = p - i0; o[i] = (x[i0] || 0) * (1 - fr) + (x[i0 + 1] || 0) * fr; }
+    return b;
+  }
+  /* change the voice character (formants) without changing the pitch: -4 deeper ... +4 brighter / smaller */
+  function stFormantShift(buf, st) {
+    if (!st) return buf;
+    var r = Math.pow(2, st / 12), rb = stResample(buf, r), an = stAnalyze(rb), sh = new Float32Array(an.F).fill(-st);
+    var out = stPsola(an, sh, r);
+    if (out.length !== buf.length) { var fix = ctx.createBuffer(1, buf.length, buf.sampleRate); fix.getChannelData(0).set(out.getChannelData(0).subarray(0, buf.length)); return fix; }
+    return out;
   }
   function stMapBuf(b, fn) {
     var o = ctx.createBuffer(b.numberOfChannels, b.length, b.sampleRate);

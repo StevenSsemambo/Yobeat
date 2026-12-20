@@ -145,4 +145,10 @@ A separate app inside the app: Play tab > **Studio**. It opens full screen and d
 - **Group buses:** send several tracks into one shared channel with its own volume, pan, effects and sends (Mixer tab > + Group bus, then pick *Out* on each track).
 - **Master section:** 3-band EQ, glue compressor, limiter with a hard ceiling, echo repeats, four reverb rooms (room, plate, hall, cathedral) and size, mastering presets, and **Measure my song** (peak and average level).
 
+**Studio stage 3 (voice tools)**
+- **Voice tab:** every sung note is found automatically and shown as a block on a pitch grid. Drag a block to the note you want (it snaps to the song key, or turn snapping off), *Snap all to key*, *Straighten wobble* (keeps or removes vibrato) and *Glide time*. *Hear original* / *Hear corrected* before you *Apply* (undoable).
+- **Auto-tune preview:** the Edit tab's auto-tune now has *Hear original* and *Hear tuned* buttons.
+- **Voice extras** (made as new tracks, the original is untouched): *Thicken with doubles* (two slightly detuned, drifting copies panned left and right), *Add harmony track* (3rd, 5th or octave above or below, following the song key note by note) and *Voice character* (deeper or brighter voice at the same pitch).
+- The pitch engine now keeps grains phase-aligned, so shifted voices stay smooth.
+
 Limits: recording needs microphone permission; Bluetooth headphones add delay (use wired); auto-tune suits one clear voice and is a basic pitch corrector, not a commercial plugin.
