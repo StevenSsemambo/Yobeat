@@ -117,3 +117,5 @@ On the instrument stage, the **Beat** button opens an optional backing beat: Roc
 
 ## Real guitar sound
 The "Guitar" sound plays recorded notes of a classical guitar (University of Iowa Electronic Music Studios Musical Instrument Samples, prepared as single notes by Tonejs-Instruments, CC BY 3.0): every semitone from E2 to C5, shortened to 4.6 seconds each, about 1.2 MB in `public/samples/guitar/`. Notes above C5 are pitched up from C5, and the built-in synthesized guitar plays until the recordings load or if they cannot. They are cached for offline use and credited under Me > About.
+
+**Bass and chords:** in the Beat panel, "Add bass and chords" makes the beat follow a chord progression (I V vi IV, I vi IV V, vi IV I V, I IV I V, ii V I and a 12-bar blues) in any of the 12 keys. A bass line follows the kick drum of the chosen style and piano chords are played in the style's rhythm. The panel shows the chords with the current one highlighted, and which notes fit the key, so a learner can play a melody over it. The bass is generated in the browser, and the chords use the recorded grand piano.

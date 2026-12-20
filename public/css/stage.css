@@ -177,3 +177,7 @@ kbd { font-family: var(--font-mono); font-size: 0.78rem; padding: 1px 6px; borde
 .beatpop .btrow span { font-size: 0.8rem; color: #9DB1A7; min-width: 52px; }
 #pl-beat[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 #bt-go[aria-pressed="true"] { background: #D64545; border-color: #D64545; color: #fff; }
+.bchords { display: flex; flex-wrap: wrap; gap: 6px; }
+.bchords .bc { min-width: 44px; text-align: center; padding: 6px 10px; border-radius: 9px; border: 1px solid #2D443B; background: #0E1714; font-weight: 800; font-family: var(--font-mono); }
+.bchords .bc.now { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.beatpop select { height: 34px; border-radius: 9px; border: 1px solid #2D443B; background: #0E1714; color: #e9ecf1; padding: 0 8px; flex: 1; min-width: 0; }
