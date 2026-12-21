@@ -48,6 +48,7 @@
     e.innerHTML =
       "<div class=\"st-top\">" +
       "<button class=\"stb\" id=\"st-back\" aria-label=\"Close studio\">&#8592;</button>" +
+      "<button class=\"stb\" id=\"st-guide\" aria-label=\"Ask the guide\">Guide</button>" +
       "<input class=\"st-name\" id=\"st-song\" aria-label=\"Song name\" maxlength=\"40\">" +
       "<button class=\"stb\" id=\"st-proj\">Songs</button>" +
       "<button class=\"stb\" id=\"st-undo\" aria-label=\"Undo\">&#8630;</button><button class=\"stb\" id=\"st-redo\" aria-label=\"Redo\">&#8631;</button>" +
@@ -113,6 +114,7 @@
     q("#st-export").onclick = sExportMenu;
     q("#st-zoom").oninput = function (e) { ST.zoom = Number(e.target.value); sSize(); sNeed(); };
     SU.el.querySelectorAll(".st-tabs [data-tab]").forEach(function (b) { b.onclick = function () { SU.tab = b.getAttribute("data-tab"); if (SU.el.classList.contains("fold")) sFold(false); sPanel(); }; });
+    q("#st-guide").onclick = function () { gdSheet(true); };
     q("#st-fold").onclick = function () { sFold(!SU.el.classList.contains("fold")); };
     q("#st-help").onclick = function () { sTour(); };
     var sc = q("#st-scroll");

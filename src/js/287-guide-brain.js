@@ -191,6 +191,18 @@ GD_TOPICS.push.apply(GD_TOPICS, [
   { id: "studio-stretch", t: "Tempo changes and recordings", g: "studio", k: "change tempo recording, stretch, time stretch, recording follows tempo, speed up recording, slow down recording, bpm and recordings, pitch stays",
     a: "When you change the tempo, your recordings follow it without changing pitch. Each recording remembers its original sound, so you can change the tempo again and again and it never gets damaged.",
     s: gdToStudio().concat([{ point: "#st-bpm", say: "Change the BPM here. Instruments follow instantly, and recordings are stretched to match, with the pitch unchanged." }]) },
+  { id: "studio-guide", t: "The Guide button in the Studio", g: "studio", k: "guide button studio, ask guide in studio, help in studio, studio help, where is the guide, get help while making music",
+    a: "The Guide button on the Studio's top bar is always there. Tap it any time, ask how something works and I'll show you on screen without leaving your song.",
+    s: gdToStudio().concat([{ point: "#st-guide", say: "This Guide button opens me right here in the Studio. Your song stays exactly as it is." }]) },
+  { id: "studio-views", t: "Phone views: Arrange, Edit, Mix and Sounds", g: "studio", k: "phone views, arrange edit mix sounds, bottom bar, bottom navigation, switch views, studio on phone, studio on a small screen, tabs on phone",
+    a: "On a phone the Studio has four views along the bottom. Arrange is the timeline. Edit has notes, keyboard, chords, voice and recording. Mix has the mixer, effects and automation. Sounds has loops, riffs and sound effects.",
+    s: gdToStudio().concat([{ point: ".st-nav", when: gdNarrow, say: "On a phone these four buttons switch the view." }, { say: "Arrange is the timeline. Edit is for notes and recording. Mix is for levels and effects. Sounds is your library of loops and riffs. On a bigger screen the same things are the tabs under the timeline." }]) },
+  { id: "studio-sounds", t: "Sounds: loops, riffs and sound effects", g: "studio", k: "sounds tab, search sounds, find a sound, sound library, loops library, sound effects, riser, impact, downlifter, vinyl crackle, melody riffs, drum grooves, add a loop, add riff, where do loops land, call and answer",
+    a: "The Loops tab, called Sounds on a phone, is your library. Drum grooves make a drum track in one tap. Melody riffs are written by scale degree, so they always fit your key. Sound effects like risers and impacts are made inside the app. Everything lands at the playhead on a new track, and there is a search box to find sounds fast.",
+    s: gdToStudio().concat([gdStTab("loops", "Loops and riffs live here."), { point: ".st-find", say: "Type here to search the sounds." }, { point: ".st-panel .chip|Rising line", when: ".st-panel .chip|Rising line", say: "Tap a riff and it becomes a new track, in your song's key." }, { say: "Drum grooves, riffs and sound effects all land at the playhead, on their own track, so you can move, mute or delete them freely." }]) },
+  { id: "studio-notetools", t: "Snap, tidy timing and copy notes", g: "studio", k: "snap, note length, tidy timing, copy to next bar, delete selected notes, duplicate notes, fix timing, quantise notes, repeat a bar, copy a pattern, clean up notes",
+    a: "On the Edit tab, Snap sets how notes line up to the beat and Note length sets how long new notes are. Tidy timing pulls the selected notes onto the beat. Copy to next bar repeats a pattern. Delete selected removes notes. With nothing selected, they work on the whole track.",
+    s: gdToStudio().concat([{ fn: gdInstTrack }, gdStTab("edit", "These tools are on the Edit tab."), { point: ".st-panel .stb|Tidy timing", say: "Tidy timing moves the notes onto the beat. It uses your Snap setting." }, { point: ".st-panel .stb|Copy to next bar", say: "Copy to next bar repeats what you selected. Great for building a loop quickly." }, { point: ".st-panel .stb|Delete selected", say: "And this deletes the selected notes. You can always undo." }]) },
   { id: "studio-punch", t: "Punch in, takes and comping", g: "studio", k: "punch in, punch out, re-record a part, fix a mistake in recording, takes, comp, keep old take, replace take, loop recording, overdub section, record again",
     a: "Punch lets you record over only a chosen section, to fix one line without redoing the whole thing. When you record over something, you can keep the old take muted or replace it.",
     s: gdToStudio().concat([gdStTab("rec", "Punch and takes are on the Record tab."), { point: ".st-panel .chip|Punch", say: "Turn Punch on, set the in and out points on the ruler, and record. Only that part is replaced." }, { point: ".st-panel select|Keep", say: "Choose whether the old take is kept, muted underneath, or replaced." }]) },
@@ -207,6 +219,7 @@ GD_TOPICS.push.apply(GD_TOPICS, [
    ========================================================================================= */
 /* some Studio controls only exist on a wide screen */
 function gdWide() { return window.innerWidth > 640 ? document.body : null; }
+function gdNarrow() { return window.innerWidth <= 640 ? document.body : null; }
 function gdSetPace(p) {
   GD.pace = p; var b = document.getElementById("gd-pace"); if (b) b.textContent = "Speed " + (p < 1.2 ? "1x" : p < 2 ? "0.6x" : "0.4x");
 }
