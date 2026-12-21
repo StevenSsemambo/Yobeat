@@ -210,6 +210,7 @@
     return plEl.chords.querySelector('[data-chord="' + key + '"]');
   }
   function lessonHit(kind, key, el) {
+    if (GD.expect) gdHit(kind, key);
     if (!LS.on || LS.state !== "run") return;
     var id = kind + ":" + key, i;
     if (LS.mode === "wait") {

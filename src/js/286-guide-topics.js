@@ -3,14 +3,11 @@
    Steps: {view}, {stage:"piano|guitar"}, {studio:true}, {tap|point|you|set: target, say, value, hold}, {say}, {keys}, {chords}, {gfrets},
    {play:{chord|notes}}, {light}, {fn}, {wait}. A target is a CSS selector, "selector|text it contains" or a function. */
 
-function gdToStudio() {
-  if (typeof SU !== "undefined" && SU.open) return [];
-  return [{ view: "play", say: "The Studio lives on the Play tab." }, { tap: "#open-studio", say: "Tap Studio to open it." }, { studio: true, wait: 300 }];
-}
-function gdToStage(inst) {
-  if (PL.open) return [{ stage: inst }];
-  return [{ view: "play", say: "Free play lives on the Play tab." }, { tap: ".lcard[data-inst=" + inst + "]", say: "Tap " + (inst === "piano" ? "Piano" : "Guitar") + " to open it full screen." }, { stage: inst, wait: 300 }];
-}
+/* paths are worked out when the lesson runs, so a guide started inside the Studio doesn't walk back out of it */
+function gdToStudio() { return [{ studioPath: true }]; }
+function gdStudioPath() { return [{ view: "play", say: "The Studio lives on the Play tab." }, { tap: "#open-studio", say: "Tap Studio to open it." }, { studio: true, wait: 300 }]; }
+function gdToStage(inst) { return [{ stagePath: inst }]; }
+function gdStagePath(inst) { return [{ view: "play", say: "Free play lives on the Play tab." }, { tap: ".lcard[data-inst=" + inst + "]", say: "Tap " + (inst === "piano" ? "Piano" : "Guitar") + " to open it full screen." }, { stage: inst, wait: 300 }]; }
 /* chord and pattern tools need an instrument track selected */
 function gdInstTrack() {
   var t = stTrack(ST.sel), ok = function (x) { return x && x.kind !== "audio" && x.kind !== "drums" && x.kind !== "bass"; };
@@ -49,7 +46,7 @@ var GD_TOPICS = [
   { id: "today", t: "Today's session", g: "start", k: "today, daily, session, what should i practise, what should i practice, plan, daily goal, recommendation",
     a: "Today's session is a short plan of up to three things: a warm-up, a new skill and a song. Finish all three for bonus XP.",
     s: [{ view: "learn", say: "Today's session is on the Learn tab." }, { point: "#lrn-today", say: "It picks a warm-up, a new skill and a piece for you. Finish all three for bonus XP." }] },
-  { id: "exams", t: "Exams, diplomas and certificates", g: "start", k: "exam, certificate, diploma, award, checkpoint, test, graduate, qualification, pass, final",
+  { id: "exams", t: "Exams and certificates", g: "start", k: "exam, certificate, diploma, award, checkpoint, test, graduate, qualification, pass, final",
     a: "Each unit ends with a checkpoint and each level with an exam. Pass the exams to earn diplomas you can view and keep.",
     s: [{ view: "learn", say: "Exams sit at the end of each unit and level on the Learn tab." }, { point: "#lrn-level", say: "Scroll down a level to find the unit checkpoint and the level exam." },
       { view: "me", say: "Diplomas you earn are kept on the Me tab." }, { point: "#me-awards", say: "Tap one to view it." }] },
@@ -93,7 +90,7 @@ var GD_TOPICS = [
       { say: "Now the bottom row of letters, Z to slash, plays the lower octave. The row above, Q to the right bracket, plays the upper octave, and the numbers are the black keys." }]) },
 
   /* ---------------- guitar ---------------- */
-  { id: "guitar-basics", t: "Guitar basics", g: "guitar", k: "guitar, strings, frets, how to play guitar, learn guitar, start guitar, open guitar, neck, fretboard, string names, tuning, e a d g b e",
+  { id: "guitar-basics", t: "Guitar basics", g: "guitar", k: "strings called, names of the strings, guitar strings called, guitar, strings, frets, how to play guitar, learn guitar, start guitar, open guitar, neck, fretboard, string names, tuning, e a d g b e",
     a: "A guitar has six strings. From the thickest to the thinnest they are E, A, D, G, B and E. A fret number tells you which fret to press; zero means the open string.",
     s: gdToStage("guitar").concat([
       { say: "This is the guitar. It has six strings. From the thickest at the top to the thinnest at the bottom they are E, A, D, G, B and E." },
@@ -229,14 +226,14 @@ var GD_TOPICS = [
     a: "The Mixer has one strip per track with a volume fader and a pan knob that moves the sound left or right. Group buses let several tracks share a channel, and the master strip controls the whole song.",
     s: gdToStudio().concat([gdStTab("mixer", "The Mixer shows one strip per track."), { point: ".st-mix", say: "Each strip has a volume fader and a pan control, which places the sound left or right." },
       { point: ".st-addbus", say: "A group bus lets you mix, say, all the drums together." }, { say: "Keep the loudest part below the red so the sound doesn't distort." }]) },
-  { id: "studio-fx", t: "Effects: reverb, echo, EQ, compressor", g: "studio", k: "effects, fx, reverb, echo, delay, eq, equalizer, compressor, chorus, distortion, drive, deesser, phaser, flanger, insert effect, make it sound better, sound professional, polish",
+  { id: "studio-fx", t: "Effects: reverb, echo, EQ, compressor", g: "studio", k: "add reverb, how do i add reverb, effects, fx, reverb, echo, delay, eq, equalizer, compressor, chorus, distortion, drive, deesser, phaser, flanger, insert effect, make it sound better, sound professional, polish",
     a: "The Effects tab has reverb, echo, EQ and a compressor for each track, plus insert effects like chorus, drive and a de-esser, and a master chain with a limiter for the whole song.",
     s: gdToStudio().concat([gdStTab("fx", "The Effects tab shapes the sound of the selected track."), { point: ".st-panel", say: "Reverb adds space, as if in a room. Echo repeats the sound. The EQ boosts or cuts low, middle and high. The compressor evens out loud and quiet." },
       { say: "Insert effects like chorus, drive and de-esser stack in a chain. Pick a ready preset to start, and use Measure to check your levels." }]) },
   { id: "studio-auto", t: "Automation", g: "studio", k: "automation, automate, fade in, fade out, volume change over time, draw curve, change over time, pan automation, swell",
     a: "Automation records how volume, pan, reverb or echo change over time. Pick a parameter and draw a curve on the track, for example to fade a part out.",
     s: gdToStudio().concat([gdStTab("auto", "Automation changes a setting over time."), { point: ".st-ascroll", say: "Pick what to change, like volume, then click on the timeline to add points and drag them to draw a curve." }, { say: "A line that slopes down at the end is a fade-out." }]) },
-  { id: "studio-voice", t: "Auto-tune and voice tools", g: "studio", k: "auto tune, autotune, pitch correction, voice, vocal, harmony, double, thicken, sing in tune, fix pitch, vocals, formant, voice character",
+  { id: "studio-voice", t: "Auto-tune and voice tools", g: "studio", k: "auto tune, autotune, how do i autotune, pitch correction, voice, vocal, harmony, double, thicken, sing in tune, fix pitch, vocals, formant, voice character",
     a: "Record a voice, select its clip, and open the Voice tab. Snap pitches to your key for auto-tune, move single notes by hand, add harmonies, thicken it with a double, or change its character.",
     s: gdToStudio().concat([gdStTab("pitch", "The Voice tab works on a recorded clip."), { point: ".st-panel", say: "Select a recording first. The tool finds each sung note and shows it as a block. Snap all moves every note onto the nearest note of your song's key, which is auto-tune." },
       { say: "You can also drag a block to retune one note, add a harmony a third above, thicken it with a double, or change the voice character." }]) },

@@ -1,7 +1,7 @@
 /* ---------- Guide: an offline teaching assistant that explains the app and operates it while you watch ----------
    It has three parts: a runner that performs steps (move the pointer, tap, play notes, talk), a topic list with scripts
    (286-guide-topics.js) and a matcher that turns what the person types or says into a topic. Nothing here needs a network. */
-var GD = { open: false, run: null, seq: 0, voice: true, el: {}, fast: false, missing: [], listening: false, hist: [], lastTopic: null };
+var GD = { pace: 1, expect: null, open: false, run: null, seq: 0, voice: true, el: {}, fast: false, missing: [], listening: false, hist: [], lastTopic: null };
 var GD_STOP = { stop: true };
 
 function gdEsc(s) { return String(s).replace(/[&<>]/g, function (c) { return c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"; }); }
@@ -22,7 +22,7 @@ function gdFind(sel) {
 }
 function gdSleep(ms) {
   var run = GD.run;
-  if (GD.fast) ms = Math.min(ms, 30);
+  if (GD.fast) ms = Math.min(ms, 30); else ms = ms * GD.pace;
   return new Promise(function (res) {
     var t = setTimeout(done, ms);
     function done() { clearTimeout(t); if (run) { var k = run.skips.indexOf(done); if (k >= 0) run.skips.splice(k, 1); } res(); }
@@ -70,8 +70,8 @@ function gdSpeak(text) {
     var done = false, u = new SpeechSynthesisUtterance(text.replace(/[*_`#]/g, "")), v = gdPickVoice();
     function fin() { if (done) return; done = true; clearTimeout(guard); var run = GD.run; if (run) { var k = run.skips.indexOf(fin); if (k >= 0) run.skips.splice(k, 1); } res(); }
     if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = 1; u.onend = fin; u.onerror = fin;
-    var guard = setTimeout(fin, 1500 + text.length * 80);
+    u.rate = GD.pace > 1.8 ? 0.7 : GD.pace > 1.2 ? 0.85 : 1; u.onend = fin; u.onerror = fin;
+    var guard = setTimeout(fin, (1500 + text.length * 80) * GD.pace);
     if (GD.run) GD.run.skips.push(fin);
     try { speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) { fin(); }
   });
@@ -154,6 +154,11 @@ function gdNoteMidi(n) { return typeof n === "number" ? n : tMidi(n); }
 
 async function gdStep(s, run, i, n) {
   await gdGate();
+  if (s.studioPath) { if (!SU.open) { var sp = gdStudioPath(); for (var a = 0; a < sp.length; a++) await gdStep(sp[a], run, i, n); } return; }
+  if (s.stagePath) {
+    if (PL.open) { await gdEnsureStage(s.stagePath); return; }
+    var gp = gdStagePath(s.stagePath); for (var b = 0; b < gp.length; b++) await gdStep(gp[b], run, i, n); return;
+  }
   if (s.unless && gdFind(s.unless)) return;
   if (s.when && !gdFind(s.when)) return;
   var said = null, target = null;
@@ -200,6 +205,8 @@ async function gdStep(s, run, i, n) {
   if (s.chords) { await gdChordTaps(s.chords, s.gap || 1300); }
   if (s.gfrets) { await gdFretTaps(s.gfrets, s.gap || 520); }
   if (s.light) { await gdLight(s.light); }
+  if (s.together) { await gdTogether(s.together); }
+  if (s.expect) { await gdExpect(s.expect, s, run); }
   if (s.fn) { await s.fn(run); }
   if (s.wait) await gdSleep(s.wait);
   if (said) await said;
@@ -228,6 +235,61 @@ async function gdFretTaps(list, gap) {
   for (var i = 0; i < list.length; i++) {
     var el = plEl.board.querySelector('.gc[data-str="' + list[i][0] + '"][data-fret="' + list[i][1] + '"]'); if (!el) { GD.missing.push("fret " + list[i]); continue; }
     await gdPoint(el, { quick: true, pad: 2 }); await gdTap(el, 260); await gdSleep(Math.max(0, gap - 740));
+  }
+}
+/* notes sounding at the same moment, with the keys lit */
+async function gdTogether(names) {
+  try { tutShow({ notes: names }); } catch (e) {}
+  initAudio(); try { lrnVoice("piano"); } catch (e) {}
+  var t = ctx.currentTime + 0.05; names.forEach(function (n) { playMidi(tMidi(n), t, 1.8, 0.8); });
+  await gdSleep(2000);
+}
+function gdNoteName(m) { return ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][((m % 12) + 12) % 12]; }
+/* "your turn": listen to what the person plays on the real instrument, guide them, and move on when they get it */
+function gdExpect(x, s, run) {
+  return new Promise(function (res) {
+    var need = [];
+    if (x.notes) x.notes.forEach(function (n) { need.push({ k: "n", m: gdNoteMidi(n) }); });
+    if (x.chords) x.chords.forEach(function (c) { need.push({ k: "c", name: c }); });
+    if (x.chord) need.push({ k: "c", name: x.chord });
+    var E = { need: need, i: 0, found: {}, any: x.any !== false, order: x.order !== false, wrong: 0, last: 0, done: false };
+    function finish(skipped) {
+      if (E.done) return; E.done = true; GD.expect = null;
+      var k = run.skips.indexOf(skip); if (k >= 0) run.skips.splice(k, 1);
+      if (!skipped) { var praise = x.praise || "Yes, that's it. Well done."; GD.el.txt.textContent = praise; gdSpeak(praise); gdSleep(1500).then(res, res); } else res();
+    }
+    function skip() { finish(true); }
+    GD.expect = E; E.finish = finish; E.hint = function () { gdExpectHint(E); };
+    run.skips.push(skip);
+    GD.el.txt.textContent = (s.say ? s.say + "  " : "") + "Your turn. Play it yourself on the instrument, or press Next to skip.";
+    gdExpectHint(E);
+    if (GD.fast) setTimeout(function () { finish(false); }, 30);
+  });
+}
+function gdExpectHint(E) {
+  if (E.done || GD.fast) return;
+  var n = E.order ? E.need[E.i] : E.need.filter(function (q, i) { return !E.found[i]; })[0]; if (!n) return;
+  var el = n.k === "n" ? (typeof plKeys !== "undefined" ? plKeys[n.m] : null) : (plEl && plEl.chords ? plEl.chords.querySelector('[data-chord="' + n.name + '"]') : null);
+  if (el && gdVisible(el)) gdPoint(el, { quick: true, pad: 2 }).catch(function () {});
+}
+/* called from the instruments (via lessonHit) for every note or chord the person plays */
+function gdHit(kind, key) {
+  var E = GD.expect; if (!E || E.done) return;
+  var hit = -1, i;
+  function same(n) { return kind === "n" ? n.k === "n" && (E.any ? ((Number(key) - n.m) % 12 + 12) % 12 === 0 : Number(key) === n.m) : kind === "c" && n.k === "c" && n.name === key; }
+  if (E.order) { if (E.need[E.i] && same(E.need[E.i])) hit = E.i; }
+  else for (i = 0; i < E.need.length; i++) if (!E.found[i] && same(E.need[i])) { hit = i; break; }
+  if (hit >= 0) {
+    E.found[hit] = 1; if (E.order) E.i++; E.wrong = 0;
+    var left = E.need.length - Object.keys(E.found).length;
+    if (!left) { E.finish(false); return; }
+    GD.el.txt.textContent = "Good. " + left + " more to go."; E.hint();
+  } else if (kind === "n" || kind === "c") {
+    var now = Date.now(); if (now - E.last < 1400) return; E.last = now; E.wrong++;
+    var got = kind === "n" ? gdNoteName(Number(key)) : key, want = E.order ? E.need[E.i] : E.need.filter(function (q, j) { return !E.found[j]; })[0];
+    var wn = want ? (want.k === "n" ? gdNoteName(want.m) : want.name) : "";
+    var msg = "That was " + got + ". " + (E.wrong > 1 ? "Follow the glowing " : "Look for ") + wn + ".";
+    GD.el.txt.textContent = msg; gdSpeak(msg); E.hint();
   }
 }
 function gdLight(a) { try { tutShow(a); } catch (e) {} return gdSleep(900); }
@@ -273,7 +335,7 @@ function gdFinished(title, ok) {
 }
 
 /* ---- the matcher: what did the person ask for? ---- */
-var GD_STOPW = "a an the is are am to of in on at for and or do does did i me my you your can how what where when why which it its this that with be have has just please want need like some any about into from there here would could should will tell show teach explain help us we get got".split(" ");
+var GD_STOPW = "a an the is are am to of in on at for and or do does did i me my you your can how what where when why which it its this that with be have has just please want need like some any about into from there here would could should will tell show teach explain help us we get got mean means".split(" ");
 function gdStem(w) {
   if (w.length > 5 && /ing$/.test(w)) w = w.slice(0, -3); else if (w.length > 4 && /ed$/.test(w)) w = w.slice(0, -2); else if (w.length > 4 && /es$/.test(w)) w = w.slice(0, -2); else if (w.length > 3 && /s$/.test(w)) w = w.slice(0, -1);
   if (w.length > 3 && /([^aeiou])\1$/.test(w) && !/ll$|ss$/.test(w)) w = w.slice(0, -1);
@@ -295,13 +357,14 @@ function gdIndex() {
   GD_IDX = { df: df, N: N }; return GD_IDX;
 }
 function gdScore(q) {
-  var ix = gdIndex(), qt = gdTokens(q), qs = {}, out = [];
+  var ix = gdIndex(), qt = gdFuzz(gdTokens(q)), qs = {}, out = [], concept = /^\s*(what|explain|define|meaning|why)\b/i.test(q);
   qt.forEach(function (w) { qs[w] = 1; });
   GD_TOPICS.forEach(function (t) {
     var sc = 0, hit = 0;
     qt.forEach(function (w) { if (t._toks[w]) { sc += Math.log(1 + ix.N / ix.df[w]) * (t._tt[w] ? 1.6 : 1); hit++; } });
     t._ph.forEach(function (p) { if (p.every(function (w) { return qs[w]; })) sc += 2.2 * p.length; });
     if (hit && qt.length) sc *= 0.7 + 0.3 * (hit / qt.length);
+    if (concept && (t.g === "theory" || t.g === "sound")) sc *= 1.35;
     out.push({ t: t, s: sc });
   });
   out.sort(function (a, b) { return b.s - a.s; });
@@ -367,6 +430,7 @@ function gdAsk(q) {
     if (/^(pause|wait|hold on)/.test(low)) { gdPauseToggle(); return; }
     if (/^(next|skip|continue|go on)/.test(low)) { gdNext(); return; }
   }
+  if (gdBrain(q, low)) return;
   if (/^(hi|hello|hey|yo)\b/.test(low) && low.length < 14) { gdSay("Hello! I can show you how anything in YoBeat works, and I'll do it on screen while I explain. What do you want to learn?"); gdTopicChips(); return; }
   if (/^(thanks|thank you|cool|nice|great)/.test(low)) { gdSay("You're welcome! Ask me anything else about the guitar, the piano, the Studio or the rest of the app."); return; }
   if (/(what can you do|help me|what do you know|topics|menu)/.test(low) && low.length < 40) { gdTopicsList(); return; }
@@ -404,7 +468,13 @@ var GD_GROUPS = [["Getting started", ["tour", "learn", "switch-inst", "progress"
 function gdTopic(id) { for (var i = 0; i < GD_TOPICS.length; i++) if (GD_TOPICS[i].id === id) return GD_TOPICS[i]; return null; }
 function gdTopicChips() {
   var box = GD.el.chips; box.innerHTML = "";
-  ["Give me a tour", "How do I play a C chord?", "Make a beat in the Studio", "How do I tune my guitar?"].forEach(function (q) { var b = document.createElement("button"); b.className = "chip small"; b.textContent = q; b.onclick = function () { gdAsk(q); }; box.appendChild(b); });
+  var c = gdContext(), lab = document.createElement("small"); lab.className = "gdcl"; lab.textContent = "You're in " + c.label + ". Try:"; box.appendChild(lab);
+  c.ids.concat(["quiz"]).forEach(function (id) {
+    var b = document.createElement("button"); b.className = "chip small";
+    if (id === "quiz") { b.textContent = "Quiz me"; b.onclick = function () { gdQuiz(); }; }
+    else { var t = gdTopic(id); if (!t) return; b.textContent = t.t; b.onclick = function () { gdAsk(t.t); }; }
+    box.appendChild(b);
+  });
   var all = document.createElement("button"); all.className = "chip small"; all.textContent = "All topics"; all.onclick = gdTopicsList; box.appendChild(all);
 }
 function gdTopicsList() {
@@ -423,7 +493,7 @@ function gdSheet(on) {
   if (on === undefined) on = sh.hidden;
   sh.hidden = !on; GD.open = on;
   document.body.classList.toggle("gd-open", on);
-  if (on) { if (!GD.el.log.children.length) { gdSay("Hi" + (STU.name ? " " + STU.name : "") + "! I'm your guide. Ask me how anything in YoBeat works, such as the guitar, the piano, the tools or the Studio, and I'll show you on screen while I explain. I can even play and make music for you as I teach."); gdTopicChips(); } try { GD.el.input.focus(); } catch (e) {} }
+  if (on) { gdTopicChips(); if (!GD.el.log.children.length) { gdSay("Hi" + (STU.name ? " " + STU.name : "") + "! I'm your guide. Ask me how anything in YoBeat works, such as the guitar, the piano, the tools or the Studio, and I'll show you on screen while I explain. I can even play and make music for you as I teach."); gdTopicChips(); } try { GD.el.input.focus(); } catch (e) {} }
   else { gdSilence(); if (GD.listening) gdListen(false); }
 }
 function gdListen(on) {
@@ -446,7 +516,7 @@ function buildGuide() {
   e.ov = mk("div", "gd-ov"); e.ov.id = "gd-ov"; e.ov.hidden = true;
   e.spot = mk("div", "gd-spot"); e.ptr = mk("div", "gd-ptr", "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 3l14 8-6 1.6L10.4 19z\"/></svg><i></i>");
   e.bar = mk("div", "gd-bar"); e.bar.hidden = true; e.bar.setAttribute("role", "status");
-  e.bar.innerHTML = "<div class=\"gd-bt\"><small id=\"gd-ttl\"></small><small id=\"gd-cnt\"></small></div><p id=\"gd-txt\"></p><div class=\"gd-bb\"><button class=\"chip small\" id=\"gd-pause\">Pause</button><button class=\"chip small\" id=\"gd-skip\">Next</button><button class=\"chip small\" id=\"gd-stop\">Stop</button></div>";
+  e.bar.innerHTML = "<div class=\"gd-bt\"><small id=\"gd-ttl\"></small><small id=\"gd-cnt\"></small></div><p id=\"gd-txt\"></p><div class=\"gd-bb\"><button class=\"chip small\" id=\"gd-pause\">Pause</button><button class=\"chip small\" id=\"gd-skip\">Next</button><button class=\"chip small\" id=\"gd-pace\">Speed 1x</button><button class=\"chip small\" id=\"gd-stop\">Stop</button></div>";
   e.ov.appendChild(e.spot); e.ov.appendChild(e.ptr); e.ov.appendChild(e.bar);
   d.body.appendChild(e.fab); d.body.appendChild(e.sheet); d.body.appendChild(e.ov);
   e.log = d.getElementById("gd-log"); e.chips = d.getElementById("gd-chips"); e.input = d.getElementById("gd-input"); e.mic = d.getElementById("gd-mic");
@@ -459,7 +529,7 @@ function buildGuide() {
   d.getElementById("gd-form").onsubmit = function (ev) { ev.preventDefault(); var q = e.input.value; e.input.value = ""; gdAsk(q); };
   e.mic.onclick = function () { gdListen(!GD.listening); };
   if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) e.mic.hidden = true;
-  e.pause.onclick = gdPauseToggle; d.getElementById("gd-skip").onclick = gdNext; d.getElementById("gd-stop").onclick = gdStopUser;
+  e.pause.onclick = gdPauseToggle; d.getElementById("gd-skip").onclick = gdNext; d.getElementById("gd-pace").onclick = function () { gdSetPace(GD.pace < 1.2 ? 1.6 : GD.pace < 2 ? 2.4 : 1); }; d.getElementById("gd-stop").onclick = gdStopUser;
   d.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape" && GD.run) { ev.preventDefault(); gdStopUser(); }
     else if (ev.key === "Escape" && GD.open) gdSheet(false);
