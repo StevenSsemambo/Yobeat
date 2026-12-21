@@ -89,6 +89,30 @@ try:
         pg.screenshot(path="/tmp/blocks.png")
         check("no page errors with blocks", not errors)
 
+        pg, errors = studio(1366, 768)
+        box = pg.locator("#st-cv").bounding_box()
+        ruler = lambda bar: (box["x"] + (bar - 1) * 192 + 90, box["y"] + 12)
+        def song():
+            pg.wait_for_timeout(1800)
+            return pg.evaluate("""() => new Promise(ok => { indexedDB.open('yobeat-studio').onsuccess = e => {
+              e.target.result.transaction('projects').objectStore('projects').getAll().onsuccess = r => {
+                const p = r.target.result.sort((a, b) => b.saved - a.saved)[0];
+                ok([p.bars, p.tracks.map(t => t.notes.map(n => [n.t, n.m]).sort((a, b) => a[0] - b[0] || a[1] - b[1]))]); }; }; })""")
+        pg.click(".st-secbtn"); pg.mouse.click(*ruler(2))
+        start = None
+        pg.click("[data-sec=copy]"); copied = song()
+        pg.click("#st-undo"); start = song()
+        bar = lambda s, i: [[[t - i * 4, m] for t, m in tr if i * 4 <= t < i * 4 + 4] for tr in s[1]]
+        check("section repeat adds a bar on every track", copied[0] == start[0] + 1 and bar(copied, 2) == bar(start, 1) and bar(copied, 3) == bar(start, 2))
+        pg.mouse.click(*ruler(2)); pg.click("[data-sec=right]"); moved = song()
+        check("later swaps with the next bar", bar(moved, 2) == bar(start, 1) and bar(moved, 1) == bar(start, 2))
+        pg.click("[data-sec=left]")
+        check("earlier puts it back", song() == start)
+        pg.click("[data-sec=del]"); cut = song()
+        check("delete closes the gap", cut[0] == start[0] - 1 and bar(cut, 1) == bar(start, 2))
+        pg.screenshot(path="/tmp/sections.png")
+        check("no page errors with sections", not errors)
+
         pg, errors = studio(390, 780, True)
         def on_screen(s):
             r = pg.locator(s).bounding_box()

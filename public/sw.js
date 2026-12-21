@@ -1,5 +1,5 @@
 /* YoBeat service worker: the app shell is cached on first visit, so it opens and plays offline. */
-const CACHE = "yobeat-0af4e73858";
+const CACHE = "yobeat-2debdf1d42";
 const SHELL = ["./", "index.html", "app.js", "css/tokens.css", "css/base.css", "css/stage.css", "css/studio.css", "vendor/lame.min.js", "css/console.css", "css/learn.css", "css/look.css", "css/shell.css",
   "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/favicon.svg"].concat(["A0"].concat([1,2,3,4,5,6,7].flatMap(o => ["C","Ds","Fs","A"].map(n => n + o)), ["C8"]).map(n => "samples/piano/" + n + ".mp3")).concat(["kick-01","snare-01","snare-02","hihat-closed","hihat-open","ride-01","tom-01","tom-02","tom-03","crash-01"].map(n => "samples/drums/" + n + ".mp3")).concat(Array.from({ length: 33 }, (_, i) => i + 40).map(m => "samples/guitar/" + ["C","Cs","D","Ds","E","F","Fs","G","Gs","A","As","B"][m % 12] + (Math.floor(m / 12) - 1) + ".mp3"));
 

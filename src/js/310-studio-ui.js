@@ -69,7 +69,7 @@
       "<div class=\"st-tabs\" role=\"tablist\"><button data-tab=\"edit\">Edit</button><button data-tab=\"mixer\">Mixer</button><button data-tab=\"fx\">Effects</button><button data-tab=\"keys\">Keyboard</button><button data-tab=\"rec\">Record</button><button data-tab=\"chords\">Chords</button><button data-tab=\"loops\">Loops</button><button data-tab=\"auto\">Automate</button><button data-tab=\"pitch\">Voice</button><span class=\"st-sp\"></span><button class=\"stb sm\" id=\"st-fold\" aria-expanded=\"true\">Hide panel</button><label class=\"st-f\">Zoom<input id=\"st-zoom\" type=\"range\" min=\"16\" max=\"140\" value=\"48\"></label></div>" +
       "<div class=\"st-panel\" id=\"st-panel\"></div>" +
       "<div class=\"st-toast\" role=\"status\"></div><div class=\"st-modal\" id=\"st-modal\" hidden></div>";
-    document.body.appendChild(e); SU.el = e;
+    document.body.appendChild(e); SU.el = e; sSectionBuild();
     ST_NOTE.forEach(function (n, i) { var o = sEl("option", "", n); o.value = i; sQ("#st-key").appendChild(o); });
     Object.keys(ST_SCALES).forEach(function (k) { var o = sEl("option", "", { major: "Major", minor: "Minor", pent: "Pentatonic", blues: "Blues", chromatic: "Chromatic" }[k]); o.value = k; sQ("#st-scale").appendChild(o); });
     sWire();
@@ -118,7 +118,7 @@
     document.addEventListener("visibilitychange", function () { if (document.hidden && SU.open) { stAllOff(); if (ST.dirty) stSave(); } });
     ST.listeners.push(function (w) {
       if (!SU.open) return;
-      if (w === "load") { sHeads(); sSize(); sPanel(); sFlags(); sNeed(); }
+      if (w === "load") { if (SU.sec && SU.sec[1] > ST.proj.bars * 4) SU.sec = null; sSectionBar(); sHeads(); sSize(); sPanel(); sFlags(); sNeed(); }
       else if (w === "transport") { sFlags(); sNeed(); }
       else if (w === "history") sFlags();
       else if (w === "saved") sSaveState(false);
@@ -192,7 +192,9 @@
   function sHeads() {
     sFields();
     var wrap = sQ("#st-hin"); wrap.innerHTML = "";
-    wrap.appendChild(sEl("div", "st-hr"));
+    var hr = sEl("div", "st-hr"), sb = sEl("button", "st-secbtn", "Sections");
+    sb.title = "Select whole bars across all tracks"; sb.setAttribute("aria-pressed", SU.secOn ? "true" : "false"); sb.onclick = sSectionToggle;
+    hr.appendChild(sb); wrap.appendChild(hr);
     ST.proj.tracks.forEach(function (t) {
       var h = sEl("div", "st-h" + (t.id === ST.sel ? " sel" : ""));
       h.style.height = SU.lh + "px"; h.style.setProperty("--tc", t.color);
@@ -347,6 +349,7 @@
     }
     var lr = stLoopRange();
     c.fillStyle = "#101C17"; c.fillRect(0, 0, W, top);
+    if (SU.secOn && SU.sec) { var s0 = SU.sec[0] * z - sx, sw = (SU.sec[1] - SU.sec[0]) * z; c.fillStyle = "rgba(120,180,255,0.45)"; c.fillRect(s0, 0, sw, top); c.fillStyle = "rgba(120,180,255,0.14)"; c.fillRect(s0, top, sw, H - top); }
     if (stPunchOk() || (ST.punch && ST.punchA != null)) { c.fillStyle = "rgba(229,72,77,0.28)"; c.fillRect(ST.punchA * z - sx, 0, (ST.punchB - ST.punchA) * z, top); c.fillStyle = "rgba(229,72,77,0.08)"; c.fillRect(ST.punchA * z - sx, top, (ST.punchB - ST.punchA) * z, H - top); c.fillStyle = "#E5484D"; c.fillRect(ST.punchA * z - sx, 0, 2, H); c.fillRect(ST.punchB * z - sx - 2, 0, 2, H); }
     if (lr) { c.fillStyle = "rgba(221,178,82,0.25)"; c.fillRect(lr[0] * z - sx, 0, (lr[1] - lr[0]) * z, top); c.fillStyle = "rgba(221,178,82,0.07)"; c.fillRect(lr[0] * z - sx, top, (lr[1] - lr[0]) * z, H - top); }
     c.fillStyle = "#9DB1A7"; c.font = "11px ui-monospace, monospace"; c.textBaseline = "middle";
@@ -392,7 +395,8 @@
       var p = pt(e), z = ST.zoom, beat = (p.x + SU.scrollX) / z;
       cv.setPointerCapture(e.pointerId);
       if (p.y < 26) {
-        if (e.altKey) { drag = { k: "punch", a: snapB(beat) }; ST.punchA = drag.a; ST.punchB = drag.a; ST.punch = true; sFlags(); }
+        if (SU.secOn) { var bar0 = Math.max(0, Math.min(ST.proj.bars - 1, Math.floor(beat / 4))); drag = { k: "sec", a: bar0 }; SU.sec = [bar0 * 4, bar0 * 4 + 4]; sSectionBar(); sNeed(); }
+        else if (e.altKey) { drag = { k: "punch", a: snapB(beat) }; ST.punchA = drag.a; ST.punchB = drag.a; ST.punch = true; sFlags(); }
         else if (e.shiftKey) { drag = { k: "loop", a: snapB(beat) }; ST.loopA = drag.a; ST.loopB = drag.a; ST.loop = true; }
         else { drag = { k: "seek" }; sSeek(Math.max(0, snapB(beat))); }
         return;
@@ -424,7 +428,8 @@
         cv.style.cursor = hh ? (hh.z === "L" || hh.z === "R" ? "ew-resize" : hh.z === "FI" || hh.z === "FO" ? "pointer" : "grab") : "default";
       }
       if (!drag) return; var p = pt(e), beat = (p.x + SU.scrollX) / ST.zoom;
-      if (drag.k === "block") {
+      if (drag.k === "sec") { var bn = Math.max(0, Math.min(ST.proj.bars - 1, Math.floor(beat / 4))); SU.sec = [Math.min(drag.a, bn) * 4, Math.max(drag.a, bn) * 4 + 4]; sSectionBar(); sNeed(); }
+      else if (drag.k === "block") {
         var to = Math.max(0, Math.round((beat - drag.off) / 4) * 4);
         if (to + drag.b.len <= 512 && stBlockMove(drag.t, drag.b, to)) { if (to + drag.b.len > sBeats()) { ST.proj.bars = Math.ceil((to + drag.b.len) / 4); sSize(); } sNeed(); }
       }
@@ -440,12 +445,14 @@
       } else if (drag.k === "fi") { var k3 = drag.clip; k3.fi = Math.max(0, Math.min(k3.dur * 0.9, (beat - k3.start - 13 / ST.zoom) * stSpb())); sNeed(); }
       else if (drag.k === "fo") { var k4 = drag.clip; k4.fo = Math.max(0, Math.min(k4.dur * 0.9, (stClipEnd(k4) - beat - 13 / ST.zoom) * stSpb())); sNeed(); }
     });
-    cv.addEventListener("pointerup", function () { if (drag && drag.before) stCommit(drag.before); if (drag && drag.k !== "seek" && drag.k !== "seek2" && drag.k !== "loop") { stChanged(); if (drag.k === "punch") { sFlags(); if (SU.tab === "rec") sPanel(); } else sPanel(true); } drag = null; });
+    cv.addEventListener("pointerup", function () { if (drag && drag.before) stCommit(drag.before); if (drag && drag.k !== "seek" && drag.k !== "seek2" && drag.k !== "loop" && drag.k !== "sec") { stChanged(); if (drag.k === "punch") { sFlags(); if (SU.tab === "rec") sPanel(); } else sPanel(true); } drag = null; });
     cv.addEventListener("dblclick", function () { SU.tab = "edit"; sPanel(); });
     cv.addEventListener("pointercancel", function () { if (drag && drag.before) stCommit(drag.before); drag = null; });
     /* on touch screens a finger on the selected block moves it; anywhere else still scrolls */
     cv.addEventListener("touchstart", function (e) {
-      var b = sBlockSel(), p = pt(e.touches[0]); if (!b) return;
+      var b = sBlockSel(), p = pt(e.touches[0]);
+      if (SU.secOn && p.y < 26) { e.preventDefault(); return; }
+      if (!b) return;
       var i = ST.proj.tracks.indexOf(stTrack(ST.sel)), y = 26 + i * SU.lh - SU.scrollY, beat = (p.x + SU.scrollX) / ST.zoom;
       if (p.y >= y && p.y < y + SU.lh && beat >= b.start && beat < b.start + b.len) e.preventDefault();
     }, { passive: false });
