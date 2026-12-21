@@ -4659,6 +4659,749 @@
     box.appendChild(lv);
   }
 
+/* ==== 285-guide.js ==== */
+/* ---------- Guide: an offline teaching assistant that explains the app and operates it while you watch ----------
+   It has three parts: a runner that performs steps (move the pointer, tap, play notes, talk), a topic list with scripts
+   (286-guide-topics.js) and a matcher that turns what the person types or says into a topic. Nothing here needs a network. */
+var GD = { open: false, run: null, seq: 0, voice: true, el: {}, fast: false, missing: [], listening: false, hist: [], lastTopic: null };
+var GD_STOP = { stop: true };
+
+function gdEsc(s) { return String(s).replace(/[&<>]/g, function (c) { return c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"; }); }
+function gdVisible(el) {
+  if (!el || !el.getClientRects || !el.getClientRects().length) return false;
+  var r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return false;
+  for (var n = el; n && n.nodeType === 1; n = n.parentNode) { if (n.hidden) return false; }
+  return true;
+}
+/* a target is a CSS selector, "selector|text it contains", a function, or an element */
+function gdFind(sel) {
+  if (!sel) return null;
+  if (typeof sel === "function") { try { return sel(); } catch (e) { return null; } }
+  if (sel.nodeType) return sel;
+  var p = String(sel).split("|"), list = document.querySelectorAll(p[0]), want = p[1] ? p[1].toLowerCase() : "", i;
+  for (i = 0; i < list.length; i++) if (gdVisible(list[i]) && (!want || list[i].textContent.toLowerCase().indexOf(want) >= 0)) return list[i];
+  return null;
+}
+function gdSleep(ms) {
+  var run = GD.run;
+  if (GD.fast) ms = Math.min(ms, 30);
+  return new Promise(function (res) {
+    var t = setTimeout(done, ms);
+    function done() { clearTimeout(t); if (run) { var k = run.skips.indexOf(done); if (k >= 0) run.skips.splice(k, 1); } res(); }
+    if (run) run.skips.push(done);
+  }).then(gdGate);
+}
+function gdGate() {
+  var run = GD.run;
+  if (!run) return Promise.resolve();
+  if (run.stop) return Promise.reject(GD_STOP);
+  if (!run.paused) return Promise.resolve();
+  return new Promise(function (res) { run.resume = res; }).then(gdGate);
+}
+/* on a phone the Studio keeps some controls behind its More button: open it the way a person would */
+async function gdReveal(sel) {
+  if (typeof sel !== "string" || typeof SU === "undefined" || !SU.open || !SU.el || SU.el.classList.contains("more")) return;
+  var raw = document.querySelector(sel.split("|")[0]), more = document.getElementById("st-more");
+  if (!raw || !raw.closest || !raw.closest(".st-x") || !gdVisible(more)) return;
+  gdCaption("On a phone, More shows the rest of the controls.", 0, 0);
+  await gdPoint(more); await gdTap(more); await gdSleep(300);
+}
+async function gdFindWait(sel, ms) {
+  var el = gdFind(sel);
+  if (!el) await gdReveal(sel);
+  var end = Date.now() + (GD.fast ? 900 : (ms || 1600));
+  el = el || gdFind(sel);
+  while (!el && Date.now() < end) { await gdSleep(60); el = gdFind(sel); }
+  if (!el) GD.missing.push(typeof sel === "function" ? "(function)" : String(sel));
+  return el;
+}
+
+/* ---- voice out ---- */
+function gdPickVoice() {
+  if (!window.speechSynthesis) return null;
+  var vs = speechSynthesis.getVoices() || [], lang = (navigator.language || "en").slice(0, 2), best = null, i;
+  for (i = 0; i < vs.length; i++) {
+    var v = vs[i]; if (v.lang.slice(0, 2) !== lang) continue;
+    if (!best || (v.localService && !best.localService) || (/natural|premium|enhanced|google/i.test(v.name) && !/natural|premium|enhanced|google/i.test(best.name) && v.localService === best.localService)) best = v;
+  }
+  return best;
+}
+function gdSpeak(text) {
+  return new Promise(function (res) {
+    if (!GD.voice || GD.fast || !window.speechSynthesis || !window.SpeechSynthesisUtterance) { res(); return; }
+    var done = false, u = new SpeechSynthesisUtterance(text.replace(/[*_`#]/g, "")), v = gdPickVoice();
+    function fin() { if (done) return; done = true; clearTimeout(guard); var run = GD.run; if (run) { var k = run.skips.indexOf(fin); if (k >= 0) run.skips.splice(k, 1); } res(); }
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = 1; u.onend = fin; u.onerror = fin;
+    var guard = setTimeout(fin, 1500 + text.length * 80);
+    if (GD.run) GD.run.skips.push(fin);
+    try { speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) { fin(); }
+  });
+}
+function gdSilence() { try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {} }
+
+/* ---- overlay: spotlight, pointer, caption bar ---- */
+/* the full-screen instrument hides everything outside itself, so the overlay moves in with it */
+function gdHost() {
+  var host = document.fullscreenElement || document.body;
+  [GD.el.ov, GD.el.sheet].forEach(function (n) { if (n && n.parentNode !== host) host.appendChild(n); });
+}
+function gdOverlay(on) {
+  gdHost();
+  var o = GD.el.ov; o.hidden = !on;
+  if (!on) { GD.el.spot.style.opacity = "0"; GD.el.ptr.style.opacity = "0"; GD.ptrAt = null; }
+}
+function gdCaption(text, step, total) {
+  GD.el.txt.textContent = text;
+  GD.el.cnt.textContent = total ? step + " of " + total : "";
+  GD.el.ttl.textContent = GD.run ? GD.run.title : "";
+}
+function gdPlaceBar(rect) {
+  var low = rect && (rect.top + rect.height / 2) > window.innerHeight * 0.5;
+  GD.el.bar.classList.toggle("top", !!low);
+}
+async function gdPoint(el, o) {
+  o = o || {};
+  if (!el) { GD.el.spot.style.opacity = "0"; GD.el.ptr.style.opacity = "0"; GD.ptrAt = null; return; }
+  try { el.scrollIntoView({ block: "center", inline: "center", behavior: "auto" }); } catch (e) {}
+  await gdSleep(GD.fast ? 0 : 90);
+  var r = el.getBoundingClientRect(), pad = o.pad == null ? 6 : o.pad, s = GD.el.spot, p = GD.el.ptr;
+  s.style.opacity = "1";
+  s.style.left = (r.left - pad) + "px"; s.style.top = (r.top - pad) + "px"; s.style.width = (r.width + pad * 2) + "px"; s.style.height = (r.height + pad * 2) + "px";
+  s.style.borderRadius = Math.min(18, Math.max(8, r.height / 3)) + "px";
+  var x = r.left + Math.min(r.width * 0.6, r.width - 4), y = r.top + Math.min(r.height * 0.6, r.height - 4);
+  p.style.opacity = "1"; p.style.transform = "translate(" + Math.round(x) + "px," + Math.round(y) + "px)";
+  GD.ptrAt = { x: x, y: y };
+  gdPlaceBar(r);
+  await gdSleep(o.quick ? 260 : 720);
+}
+async function gdPulse() {
+  var p = GD.el.ptr; p.classList.add("tap"); await gdSleep(220); p.classList.remove("tap");
+}
+/* a real tap: the same events a finger would send, so the app reacts exactly as it does for the person */
+function gdActivate(el) {
+  var r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  function pe(type) { try { el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 91, pointerType: "touch", isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y })); } catch (e) {} }
+  if (el.hasAttribute("data-midi") || el.hasAttribute("data-chord") || el.classList.contains("gc")) { pe("pointerdown"); return function () { pe("pointerup"); }; }
+  el.click(); return function () {};
+}
+async function gdTap(el, hold) {
+  await gdPulse();
+  var rel = gdActivate(el);
+  if (hold) { await gdSleep(hold); }
+  rel();
+}
+function gdSetValue(el, v) {
+  if (el.tagName === "SELECT") {
+    var i, hit = -1; for (i = 0; i < el.options.length; i++) if (el.options[i].value === String(v) || el.options[i].textContent === String(v)) { hit = i; break; }
+    if (hit < 0) return false; el.selectedIndex = hit;
+  } else el.value = v;
+  el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
+
+/* ---- the steps ---- */
+var GD_VIEW_LABEL = { learn: "Learn", songs: "Songs", play: "Play", tools: "Tools", me: "Me" };
+function gdUi(fn) { try { return fn(); } catch (e) { return null; } }
+async function gdEnsureStage(mode) {
+  if (typeof SU !== "undefined" && SU.open) { sClose(); await gdSleep(200); }
+  if (!PL.open) { openStage(mode); await gdSleep(GD.fast ? 250 : 500); } else if (PL.mode !== mode) { setMode(mode); await gdSleep(GD.fast ? 250 : 300); }
+  await gdSleep(GD.fast ? 150 : 250);
+}
+async function gdEnsureStudio() {
+  if (PL.open) { closeStage(); await gdSleep(200); }
+  if (!SU.open) { sOpen(); await gdSleep(GD.fast ? 120 : 900); var m = document.getElementById("st-modal"); if (m && !m.hidden) { m.hidden = true; try { localStorage.setItem("yobeat-studio-tour", "1"); } catch (e) {} } }
+}
+function gdNoteMidi(n) { return typeof n === "number" ? n : tMidi(n); }
+
+async function gdStep(s, run, i, n) {
+  await gdGate();
+  if (s.unless && gdFind(s.unless)) return;
+  if (s.when && !gdFind(s.when)) return;
+  var said = null, target = null;
+  if (s.cap !== undefined || s.say !== undefined) { var txt = s.say || s.cap; gdCaption(txt, i + 1, n); }
+  /* places to be */
+  if (s.view) {
+    var tab = document.getElementById("tab-" + s.view);
+    if (typeof SU !== "undefined" && SU.open) { sClose(); await gdSleep(200); }
+    if (PL.open) { closeStage(); await gdSleep(200); }
+    if (s.say) said = gdSpeak(s.say);
+    await gdPoint(tab, { quick: true }); await gdPulse(); showView(s.view); await gdSleep(300);
+    if (said) await said; else if (s.say === undefined) await gdSleep(200);
+    return;
+  }
+  if (s.stage) { await gdEnsureStage(s.stage); }
+  if (s.studio) { await gdEnsureStudio(); }
+  if (s.closeStage && PL.open) { closeStage(); await gdSleep(200); }
+  if (s.closeStudio && SU.open) { sClose(); await gdSleep(200); }
+  var sel = s.tap || s.point || s.you || s.set;
+  if (sel) {
+    target = await gdFindWait(sel);
+    if (s.say) said = gdSpeak(s.say);
+    if (target) await gdPoint(target, { pad: s.pad });
+  } else if (s.say) {
+    GD.el.spot.style.opacity = "0"; GD.el.ptr.style.opacity = "0"; GD.ptrAt = null;
+    said = gdSpeak(s.say);
+  }
+  /* actions on the target */
+  if (target && s.tap) { await gdTap(target, s.hold); }
+  if (target && s.set) { await gdPulse(); gdSetValue(target, s.value); await gdSleep(200); }
+  if (s.you && target) {
+    GD.el.txt.textContent = (s.say || "") + (s.say ? "  " : "") + "Your turn: do it yourself, or press Next to let me.";
+    await new Promise(function (res) {
+      function done() { target.removeEventListener("click", done, true); target.removeEventListener("pointerdown", done, true); res(); }
+      target.addEventListener("click", done, true); target.addEventListener("pointerdown", done, true);
+      run.skips.push(function () { done(); if (s.tapOnSkip !== false) gdActivate(target)(); });
+      if (GD.fast) setTimeout(done, 20);
+    });
+    await gdGate();
+  }
+  /* playing music through the real instruments */
+  if (s.play) { await gdPlayAct(s.play); }
+  if (s.keys) { await gdKeys(s.keys, s.gap || 520, s.hold || 380); }
+  if (s.chords) { await gdChordTaps(s.chords, s.gap || 1300); }
+  if (s.gfrets) { await gdFretTaps(s.gfrets, s.gap || 520); }
+  if (s.light) { await gdLight(s.light); }
+  if (s.fn) { await s.fn(run); }
+  if (s.wait) await gdSleep(s.wait);
+  if (said) await said;
+  await gdSleep(GD.fast ? 0 : (s.pause == null ? 250 : s.pause));
+}
+function gdPlayAct(a) {
+  if (a.chord) { try { tutShow({ chord: a.chord }); tutPlay({ chord: a.chord }); } catch (e) {} return gdSleep(1500); }
+  if (a.notes) { try { tutShow({ notes: a.notes }); tutPlay({ notes: a.notes }); } catch (e) {} return gdSleep(Math.min(5000, 500 * a.notes.length + 600)); }
+  return Promise.resolve();
+}
+async function gdKeys(names, gap, hold) {
+  var mids = names.map(gdNoteMidi);
+  if (PL.open && PL.mode === "piano") { try { lrnFitPiano(mids); } catch (e) {} await gdSleep(GD.fast ? 0 : 350); }
+  for (var i = 0; i < mids.length; i++) {
+    var el = plKeys[mids[i]]; if (!el) continue;
+    await gdPoint(el, { quick: true, pad: 2 }); await gdTap(el, hold); await gdSleep(Math.max(0, gap - hold - 480));
+  }
+}
+async function gdChordTaps(names, gap) {
+  for (var i = 0; i < names.length; i++) {
+    var el = plEl.chords.querySelector('[data-chord="' + names[i] + '"]'); if (!el) { GD.missing.push("chord " + names[i]); continue; }
+    await gdPoint(el, { quick: true }); await gdTap(el, 450); await gdSleep(gap - 700);
+  }
+}
+async function gdFretTaps(list, gap) {
+  for (var i = 0; i < list.length; i++) {
+    var el = plEl.board.querySelector('.gc[data-str="' + list[i][0] + '"][data-fret="' + list[i][1] + '"]'); if (!el) { GD.missing.push("fret " + list[i]); continue; }
+    await gdPoint(el, { quick: true, pad: 2 }); await gdTap(el, 260); await gdSleep(Math.max(0, gap - 740));
+  }
+}
+function gdLight(a) { try { tutShow(a); } catch (e) {} return gdSleep(900); }
+
+/* ---- running a script ---- */
+async function gdRun(script, title, arg) {
+  if (GD.run) { gdStopRun(); await new Promise(function (r) { setTimeout(r, 40); }); }
+  var steps = typeof script === "function" ? script(arg) : script, run = { id: ++GD.seq, title: title || "Guide", stop: false, paused: false, resume: null, skips: [], cleanup: [] };
+  GD.run = run; GD.missing = [];
+  gdSheet(false); gdOverlay(true); GD.el.pause.textContent = "Pause"; GD.el.bar.hidden = false; document.body.classList.add("gd-run");
+  var ok = true;
+  try {
+    for (var i = 0; i < steps.length; i++) { run.index = i; await gdStep(steps[i], run, i, steps.length); }
+  } catch (e) { if (e !== GD_STOP) { ok = false; try { console.error(e); } catch (x) {} } }
+  run.cleanup.forEach(function (f) { try { f(); } catch (e) {} });
+  if (GD.run === run) {
+    GD.run = null; gdSilence(); gdOverlay(false); GD.el.bar.hidden = true; document.body.classList.remove("gd-run");
+    if (!run.stop) gdFinished(run.title, ok);
+    else if (run.byUser) { gdSay("Stopped. Ask me anything else, or pick a topic."); gdSheet(true); }
+  }
+}
+function gdStopRun() {
+  var run = GD.run; if (!run) return;
+  run.stop = true; if (run.resume) run.resume(); run.skips.slice().forEach(function (f) { f(); }); gdSilence();
+}
+function gdStopUser() {
+  var run = GD.run; if (!run) return;
+  /* stop whatever the guide started */
+  try { if (typeof SU !== "undefined" && SU.open && ST.playing) stStop(); } catch (e) {}
+  try { if (typeof BEAT !== "undefined" && BEAT.on) beatStop(); } catch (e) {}
+  run.byUser = true; gdStopRun();
+}
+function gdPauseToggle() {
+  var run = GD.run; if (!run) return;
+  run.paused = !run.paused; GD.el.pause.textContent = run.paused ? "Continue" : "Pause";
+  if (!run.paused && run.resume) { var r = run.resume; run.resume = null; r(); }
+  if (run.paused) { try { if (window.speechSynthesis) speechSynthesis.pause(); } catch (e) {} } else { try { if (window.speechSynthesis) speechSynthesis.resume(); } catch (e) {} }
+}
+function gdNext() { var run = GD.run; if (!run) return; if (run.paused) gdPauseToggle(); run.skips.slice().forEach(function (f) { f(); }); gdSilence(); }
+function gdFinished(title, ok) {
+  gdSay(ok ? "That's the end of \"" + title + "\". Want to see it again or learn something else?" : "Something got in the way of that lesson, so I stopped. Try it again, or ask me something else.", [["Show it again", function () { gdRunTopic(GD.lastTopic); }], ["More topics", function () { gdTopicsList(); }]]);
+  gdSheet(true);
+}
+
+/* ---- the matcher: what did the person ask for? ---- */
+var GD_STOPW = "a an the is are am to of in on at for and or do does did i me my you your can how what where when why which it its this that with be have has just please want need like some any about into from there here would could should will tell show teach explain help us we get got".split(" ");
+function gdStem(w) {
+  if (w.length > 5 && /ing$/.test(w)) w = w.slice(0, -3); else if (w.length > 4 && /ed$/.test(w)) w = w.slice(0, -2); else if (w.length > 4 && /es$/.test(w)) w = w.slice(0, -2); else if (w.length > 3 && /s$/.test(w)) w = w.slice(0, -1);
+  if (w.length > 3 && /([^aeiou])\1$/.test(w) && !/ll$|ss$/.test(w)) w = w.slice(0, -1);
+  return w;
+}
+function gdTokens(text, keepStop) {
+  return String(text).toLowerCase().replace(/[^a-z0-9#\s]/g, " ").split(/\s+/).filter(function (w) { return w && (keepStop || GD_STOPW.indexOf(w) < 0); }).map(gdStem);
+}
+var GD_IDX = null;
+function gdIndex() {
+  if (GD_IDX) return GD_IDX;
+  var df = {}, N = GD_TOPICS.length;
+  GD_TOPICS.forEach(function (t) {
+    t._toks = {}; gdTokens(t.t + " " + t.k).forEach(function (w) { t._toks[w] = 1; });
+    t._tt = {}; gdTokens(t.t).forEach(function (w) { t._tt[w] = 1; });
+    t._ph = String(t.k).split(",").map(function (p) { return gdTokens(p); }).filter(function (p) { return p.length > 1; });
+    Object.keys(t._toks).forEach(function (w) { df[w] = (df[w] || 0) + 1; });
+  });
+  GD_IDX = { df: df, N: N }; return GD_IDX;
+}
+function gdScore(q) {
+  var ix = gdIndex(), qt = gdTokens(q), qs = {}, out = [];
+  qt.forEach(function (w) { qs[w] = 1; });
+  GD_TOPICS.forEach(function (t) {
+    var sc = 0, hit = 0;
+    qt.forEach(function (w) { if (t._toks[w]) { sc += Math.log(1 + ix.N / ix.df[w]) * (t._tt[w] ? 1.6 : 1); hit++; } });
+    t._ph.forEach(function (p) { if (p.every(function (w) { return qs[w]; })) sc += 2.2 * p.length; });
+    if (hit && qt.length) sc *= 0.7 + 0.3 * (hit / qt.length);
+    out.push({ t: t, s: sc });
+  });
+  out.sort(function (a, b) { return b.s - a.s; });
+  return out;
+}
+/* things that are not fixed topics: a chord name, a note, a tempo */
+function gdDynamic(q) {
+  var low = q.toLowerCase(), m;
+  var chordWord = /chord|play|show|how|finger/.test(low);
+  if (chordWord && typeof G_LIB !== "undefined") {
+    var words = q.replace(/[^A-Za-z0-9#]/g, " ").split(/\s+/), i, pick = null;
+    for (i = 0; i < words.length; i++) if (/^chords?$/i.test(words[i + 1] || "") && G_LIB[words[i].charAt(0).toUpperCase() + words[i].slice(1)] && !/^(a|i)$/.test(words[i])) { pick = words[i].charAt(0).toUpperCase() + words[i].slice(1); break; }
+    if (!pick) for (i = 0; i < words.length; i++) if (/^[A-G]/.test(words[i]) && G_LIB[words[i]] && !(i === 0 && words[i] === "A")) { pick = words[i]; break; }
+    if (!pick && /chord/.test(low)) for (i = 0; i < words.length; i++) if (words[i] === "A" && i > 0 && /chord/.test(low) && /(play|show|how).*\bA\b.*chord|chord.*\bA\b/.test(q) && !/ a \w+ chord/.test(" " + q + " ")) { pick = "A"; break; }
+    if (pick) return { id: "chord:" + pick, t: "The " + pick + " chord", a: "Here is how to play " + pick + " on the guitar.", s: gdChordScript(pick) };
+  }
+  if ((m = /(?:metronome|tempo|bpm|speed)\D{0,16}(\d{2,3})/.exec(low)) || (m = /(\d{2,3})\s*(?:bpm|beats)/.exec(low))) {
+    var bpm = Math.max(30, Math.min(240, Number(m[1])));
+    return { id: "metro:" + bpm, t: "Metronome at " + bpm, a: "Setting the metronome to " + bpm + " beats per minute.", s: [{ view: "tools", say: "Opening Tools." }, { point: "#mt-bpm", say: "I'll set the metronome to " + bpm + ".", fn: function () { toolMetSet(bpm); } }, { tap: "#mt-go", say: "And start it. Press it again to stop." }, { wait: 2500 }, { tap: "#mt-go", say: "Stopped." }] };
+  }
+  if (!/chord/.test(low) && (/\b(where|find|locate|which|show)\b/.test(low) || /\bnote\b/.test(low))) {
+    var nm = null; m = /middle\s+c\b/i.exec(q);
+    if (m) nm = "C"; else { m = /(?:^|\s)([A-G])(#|\s*sharp|\s*flat)?(?=\s|$|\?|\.)/.exec(q.replace(/^A\s/, "")); if (m) nm = m[1] + (m[2] ? (/#|sharp/.test(m[2]) ? "#" : "b") : ""); }
+    if (nm && tMidi(nm + "4") > 0) return { id: "note:" + nm, t: "Where is " + nm + "?", a: "Let me show you every " + nm + " on the piano.", s: gdNoteScript(nm) };
+  }
+  return null;
+}
+function gdChordScript(name) {
+  return [
+    { view: "play", say: "Let's open the guitar from the Play tab." },
+    { tap: ".lcard[data-inst=guitar]", say: "Tap Guitar." },
+    { wait: 500 },
+    { say: "This is the " + name + " chord. The dots on the neck show where your fingers go, and the strings you strum are the ones with a dot.", fn: function () { tutShow({ chord: name }); } },
+    { wait: 2500 },
+    { tap: "#pl-chords [data-chord=\"" + name + "\"]", say: "Tap the chord button on the right to strum it. Listen.", hold: 400 },
+    { wait: 1400 },
+    { tap: "#pl-chords [data-chord=\"" + name + "\"]", say: "Once more, slowly. Press the dotted frets, then strum from the thickest string down.", hold: 400 },
+    { wait: 1500 },
+    { say: "Try it on your own guitar now, and press Next when you're ready." }
+  ];
+}
+function gdNoteScript(nm) {
+  return [
+    { view: "play", say: "To find notes, we open the piano." },
+    { tap: ".lcard[data-inst=piano]", say: "Tap Piano." },
+    { wait: 500 },
+    { say: "Every " + nm + " is the same note at a different height. Watch them glow.", light: { notes: [nm + "3", nm + "4", nm + "5"] } },
+    { keys: [nm + "4", nm + "3", nm + "5"], gap: 1000, say: "Low to high: the left ones are lower." },
+    { say: "The letter is printed on the white keys. Black keys are sharps and flats of their neighbours." }
+  ];
+}
+/* run it */
+function gdRunTopic(t, arg) {
+  if (!t) return;
+  GD.lastTopic = t; gdRun(t.s, t.t, arg);
+}
+function gdAsk(q) {
+  q = String(q || "").trim(); if (!q) return;
+  gdUser(q);
+  var low = q.toLowerCase();
+  if (GD.run) {
+    if (/^(stop|cancel|quit|enough|exit)/.test(low)) { gdStopUser(); return; }
+    if (/^(pause|wait|hold on)/.test(low)) { gdPauseToggle(); return; }
+    if (/^(next|skip|continue|go on)/.test(low)) { gdNext(); return; }
+  }
+  if (/^(hi|hello|hey|yo)\b/.test(low) && low.length < 14) { gdSay("Hello! I can show you how anything in YoBeat works, and I'll do it on screen while I explain. What do you want to learn?"); gdTopicChips(); return; }
+  if (/^(thanks|thank you|cool|nice|great)/.test(low)) { gdSay("You're welcome! Ask me anything else about the guitar, the piano, the Studio or the rest of the app."); return; }
+  if (/(what can you do|help me|what do you know|topics|menu)/.test(low) && low.length < 40) { gdTopicsList(); return; }
+  var dyn = gdDynamic(q);
+  if (dyn) { GD.lastTopic = dyn; gdSay(dyn.a); gdRunTopic(dyn); return; }
+  var res = gdScore(q), top = res[0], second = res[1];
+  var strong = top.s >= 3.2 && (top.s >= second.s * 1.12 || top.s >= 7);
+  var wants = /\b(show|teach|walk|take me|guide|demonstrate|let'?s|lead me|do it|open|go to|make|create|build|set up|how (do|can|to)|how'?s)\b/.test(low);
+  if (top.s >= 2.4 && (strong || !second || top.s - second.s > 0.8)) {
+    var t = top.t; GD.lastTopic = t;
+    if (wants && t.s) { gdSay(t.a); gdRunTopic(t); }
+    else gdSay(t.a, t.s ? [["Show me", function () { gdRunTopic(t); }]].concat(res.slice(1, 3).filter(function (r) { return r.s > 2.4; }).map(function (r) { return [r.t.t, function () { gdSay(r.t.a, r.t.s ? [["Show me", function () { gdRunTopic(r.t); }]] : null); }]; })) : null);
+    return;
+  }
+  var near = res.slice(0, 3).filter(function (r) { return r.s > 1.2; });
+  if (near.length) gdSay("I'm not completely sure what you mean. Is it one of these?", near.map(function (r) { return [r.t.t, function () { gdSay(r.t.a, r.t.s ? [["Show me", function () { gdRunTopic(r.t); }]] : null); if (wants && r.t.s) gdRunTopic(r.t); }]; }).concat(gdOnlineBtn(q)));
+  else gdSay("I only know how things work inside YoBeat, and I couldn't match that. Try a topic below" + (navigator.onLine === false ? "." : ", or ask the online tutor."), gdOnlineBtn(q));
+  if (!near.length) gdTopicChips();
+}
+function gdOnlineBtn(q) {
+  if (navigator.onLine === false) return [];
+  return [["Ask the online tutor", function () { gdSheet(false); try { ttOpen(); ttSend(q); } catch (e) {} }]];
+}
+
+/* ---- the panel ---- */
+function gdUser(text) { var m = document.createElement("div"); m.className = "gdm me"; m.textContent = text; GD.el.log.appendChild(m); GD.el.log.scrollTop = GD.el.log.scrollHeight; }
+function gdSay(text, buttons) {
+  var m = document.createElement("div"); m.className = "gdm bot"; var p = document.createElement("p"); p.textContent = text; m.appendChild(p);
+  if (buttons && buttons.length) { var r = document.createElement("div"); r.className = "gdb"; buttons.forEach(function (b) { var c = document.createElement("button"); c.className = "chip small"; c.textContent = b[0]; c.onclick = function () { b[1](); }; r.appendChild(c); }); m.appendChild(r); }
+  GD.el.log.appendChild(m); GD.el.log.scrollTop = GD.el.log.scrollHeight;
+  if (GD.open && GD.voice && !GD.fast && !GD.run) gdSpeak(text);
+  return m;
+}
+var GD_GROUPS = [["Getting started", ["tour", "learn", "switch-inst", "progress"]], ["Piano", ["piano-basics", "piano-notes", "piano-sounds", "piano-options", "piano-keys"]], ["Guitar", ["guitar-basics", "guitar-chords", "guitar-strum"]], ["Play along", ["beat", "songs", "ear"]], ["Tools", ["tuner", "metronome", "finder"]], ["Studio", ["studio-intro", "studio-make-song", "studio-chords", "studio-loops", "studio-mixer", "studio-export"]]];
+function gdTopic(id) { for (var i = 0; i < GD_TOPICS.length; i++) if (GD_TOPICS[i].id === id) return GD_TOPICS[i]; return null; }
+function gdTopicChips() {
+  var box = GD.el.chips; box.innerHTML = "";
+  ["Give me a tour", "How do I play a C chord?", "Make a beat in the Studio", "How do I tune my guitar?"].forEach(function (q) { var b = document.createElement("button"); b.className = "chip small"; b.textContent = q; b.onclick = function () { gdAsk(q); }; box.appendChild(b); });
+  var all = document.createElement("button"); all.className = "chip small"; all.textContent = "All topics"; all.onclick = gdTopicsList; box.appendChild(all);
+}
+function gdTopicsList() {
+  var m = document.createElement("div"); m.className = "gdm bot"; var p = document.createElement("p"); p.textContent = "Pick anything. I'll show you on screen and explain as I go."; m.appendChild(p);
+  GD_GROUPS.forEach(function (g) {
+    var h = document.createElement("b"); h.className = "gdg"; h.textContent = g[0]; m.appendChild(h);
+    var r = document.createElement("div"); r.className = "gdb";
+    g[1].forEach(function (id) { var t = gdTopic(id); if (!t) return; var c = document.createElement("button"); c.className = "chip small"; c.textContent = t.t; c.onclick = function () { gdUser(t.t); gdSay(t.a); gdRunTopic(t); }; r.appendChild(c); });
+    m.appendChild(r);
+  });
+  GD.el.log.appendChild(m); GD.el.log.scrollTop = GD.el.log.scrollHeight;
+}
+function gdSheet(on) {
+  var sh = GD.el.sheet; if (!sh) return;
+  gdHost();
+  if (on === undefined) on = sh.hidden;
+  sh.hidden = !on; GD.open = on;
+  document.body.classList.toggle("gd-open", on);
+  if (on) { if (!GD.el.log.children.length) { gdSay("Hi" + (STU.name ? " " + STU.name : "") + "! I'm your guide. Ask me how anything in YoBeat works, such as the guitar, the piano, the tools or the Studio, and I'll show you on screen while I explain. I can even play and make music for you as I teach."); gdTopicChips(); } try { GD.el.input.focus(); } catch (e) {} }
+  else { gdSilence(); if (GD.listening) gdListen(false); }
+}
+function gdListen(on) {
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) return;
+  if (!on) { GD.listening = false; GD.el.mic.setAttribute("aria-pressed", "false"); try { if (GD.rec) GD.rec.stop(); } catch (e) {} return; }
+  var r = new SR(); GD.rec = r; r.lang = navigator.language || "en-US"; r.interimResults = false; r.maxAlternatives = 1;
+  r.onresult = function (e) { var t = e.results[0][0].transcript; GD.el.input.value = ""; gdAsk(t); };
+  r.onend = function () { GD.listening = false; GD.el.mic.setAttribute("aria-pressed", "false"); };
+  r.onerror = function (e) { GD.listening = false; GD.el.mic.setAttribute("aria-pressed", "false"); gdSay(e && e.error === "not-allowed" ? "The microphone is blocked. Allow it in your browser, or type your question." : "I couldn't hear you. Try again, or type it. Voice input needs an internet connection on most phones."); };
+  try { r.start(); GD.listening = true; GD.el.mic.setAttribute("aria-pressed", "true"); } catch (e) {}
+}
+function buildGuide() {
+  if (GD.el.sheet) return;
+  var d = document, e = GD.el;
+  function mk(tag, cls, html) { var n = d.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; }
+  e.fab = mk("button", "gd-fab", "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z\"/><path d=\"M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z\"/></svg><span>Guide</span>");
+  e.fab.id = "gd-fab"; e.fab.setAttribute("aria-label", "Open the guide");
+  e.sheet = mk("section", "gd-sheet"); e.sheet.id = "gd-sheet"; e.sheet.hidden = true; e.sheet.setAttribute("role", "dialog"); e.sheet.setAttribute("aria-label", "Guide");
+  e.sheet.innerHTML = "<header class=\"gd-head\"><div><b>Guide</b><small>Shows you how, step by step. Works offline.</small></div><button class=\"gd-ic\" id=\"gd-voice\" aria-pressed=\"true\" aria-label=\"Speak answers\" title=\"Speak answers\">&#128266;</button><button class=\"gd-ic\" id=\"gd-close\" aria-label=\"Close the guide\">&#10005;</button></header><div class=\"gd-log\" id=\"gd-log\" aria-live=\"polite\"></div><div class=\"gd-chips\" id=\"gd-chips\"></div><form class=\"gd-form\" id=\"gd-form\"><button type=\"button\" class=\"gd-ic\" id=\"gd-mic\" aria-pressed=\"false\" aria-label=\"Speak your question\" title=\"Speak your question\">&#127908;</button><input id=\"gd-input\" type=\"text\" autocomplete=\"off\" placeholder=\"Ask: how do I...?\" aria-label=\"Ask the guide\"><button class=\"cta\" id=\"gd-send\" type=\"submit\">Ask</button></form>";
+  e.ov = mk("div", "gd-ov"); e.ov.id = "gd-ov"; e.ov.hidden = true;
+  e.spot = mk("div", "gd-spot"); e.ptr = mk("div", "gd-ptr", "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 3l14 8-6 1.6L10.4 19z\"/></svg><i></i>");
+  e.bar = mk("div", "gd-bar"); e.bar.hidden = true; e.bar.setAttribute("role", "status");
+  e.bar.innerHTML = "<div class=\"gd-bt\"><small id=\"gd-ttl\"></small><small id=\"gd-cnt\"></small></div><p id=\"gd-txt\"></p><div class=\"gd-bb\"><button class=\"chip small\" id=\"gd-pause\">Pause</button><button class=\"chip small\" id=\"gd-skip\">Next</button><button class=\"chip small\" id=\"gd-stop\">Stop</button></div>";
+  e.ov.appendChild(e.spot); e.ov.appendChild(e.ptr); e.ov.appendChild(e.bar);
+  d.body.appendChild(e.fab); d.body.appendChild(e.sheet); d.body.appendChild(e.ov);
+  e.log = d.getElementById("gd-log"); e.chips = d.getElementById("gd-chips"); e.input = d.getElementById("gd-input"); e.mic = d.getElementById("gd-mic");
+  e.txt = d.getElementById("gd-txt"); e.ttl = d.getElementById("gd-ttl"); e.cnt = d.getElementById("gd-cnt"); e.pause = d.getElementById("gd-pause");
+  try { GD.voice = localStorage.getItem("yobeat-guide-voice") !== "0"; } catch (x) {}
+  var vb = d.getElementById("gd-voice"); vb.setAttribute("aria-pressed", GD.voice ? "true" : "false"); vb.innerHTML = GD.voice ? "&#128266;" : "&#128263;";
+  vb.onclick = function () { GD.voice = !GD.voice; vb.setAttribute("aria-pressed", GD.voice ? "true" : "false"); vb.innerHTML = GD.voice ? "&#128266;" : "&#128263;"; try { localStorage.setItem("yobeat-guide-voice", GD.voice ? "1" : "0"); } catch (x) {} if (!GD.voice) gdSilence(); };
+  d.getElementById("gd-close").onclick = function () { gdSheet(false); };
+  e.fab.onclick = function () { gdSheet(true); };
+  d.getElementById("gd-form").onsubmit = function (ev) { ev.preventDefault(); var q = e.input.value; e.input.value = ""; gdAsk(q); };
+  e.mic.onclick = function () { gdListen(!GD.listening); };
+  if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) e.mic.hidden = true;
+  e.pause.onclick = gdPauseToggle; d.getElementById("gd-skip").onclick = gdNext; d.getElementById("gd-stop").onclick = gdStopUser;
+  d.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && GD.run) { ev.preventDefault(); gdStopUser(); }
+    else if (ev.key === "Escape" && GD.open) gdSheet(false);
+  });
+  var pop = d.getElementById("pl-pop");
+  if (pop) { var gb = mk("button", "chip", "Ask the guide how this works"); gb.id = "pl-guide"; gb.onclick = function () { var m = d.getElementById("pl-more"); if (m && gdVisible(d.getElementById("pl-opts"))) m.click(); gdSheet(true); }; pop.appendChild(gb); }
+  d.addEventListener("fullscreenchange", gdHost);
+  if (window.speechSynthesis) { try { speechSynthesis.getVoices(); } catch (x) {} }
+}
+
+/* ==== 286-guide-topics.js ==== */
+/* ---------- Guide topics: what the guide knows, and the scripts it performs on screen ----------
+   t: title, k: keywords (comma separated phrases also count), a: the answer in words, s: steps to act out.
+   Steps: {view}, {stage:"piano|guitar"}, {studio:true}, {tap|point|you|set: target, say, value, hold}, {say}, {keys}, {chords}, {gfrets},
+   {play:{chord|notes}}, {light}, {fn}, {wait}. A target is a CSS selector, "selector|text it contains" or a function. */
+
+function gdToStudio() {
+  if (typeof SU !== "undefined" && SU.open) return [];
+  return [{ view: "play", say: "The Studio lives on the Play tab." }, { tap: "#open-studio", say: "Tap Studio to open it." }, { studio: true, wait: 300 }];
+}
+function gdToStage(inst) {
+  if (PL.open) return [{ stage: inst }];
+  return [{ view: "play", say: "Free play lives on the Play tab." }, { tap: ".lcard[data-inst=" + inst + "]", say: "Tap " + (inst === "piano" ? "Piano" : "Guitar") + " to open it full screen." }, { stage: inst, wait: 300 }];
+}
+/* chord and pattern tools need an instrument track selected */
+function gdInstTrack() {
+  var t = stTrack(ST.sel), ok = function (x) { return x && x.kind !== "audio" && x.kind !== "drums" && x.kind !== "bass"; };
+  if (ok(t)) return;
+  var f = ST.proj.tracks.filter(ok)[0];
+  if (f) { ST.sel = f.id; sHeads(); sPanel(); } else sAddTrack("piano");
+}
+function gdStTab(tab, say) { return { tap: "#studio [data-tab=" + tab + "]", say: say }; }
+function gdStMenu(label) { return [{ tap: ".st-add", say: "Tap Add track." }, { tap: "#st-menu button|" + label, say: "Choose " + label + "." }]; }
+
+var GD_TOPICS = [
+  /* ---------------- getting started ---------------- */
+  { id: "tour", t: "A tour of the app", g: "start", k: "tour, overview, what is this app, how does it work, getting started, begin, start here, tabs, navigate, menu, around the app, introduce",
+    a: "YoBeat has five tabs: Learn for lessons, Songs for pieces to perform, Play for free play and the Studio, Tools for the tuner and metronome, and Me for progress and settings.",
+    s: [{ view: "learn", say: "Welcome to YoBeat. This is the Learn tab, your path of short practical lessons for piano or guitar." },
+      { point: "#lrn-path", say: "Every skill here is a lesson. You play it on the instrument, and it lights up where to put your fingers." },
+      { view: "songs", say: "Songs has real pieces to listen to and perform, with a score at the end." },
+      { view: "play", say: "Play opens the piano or guitar full screen, and the Studio where you make your own music." },
+      { point: "#open-studio", say: "This card is the Studio, a small recording studio inside the app." },
+      { view: "tools", say: "Tools has a tuner, a metronome and a chord finder." },
+      { view: "me", say: "Me shows your progress and awards, and holds Settings and Help." },
+      { view: "learn", say: "Press the Guide button any time and ask me how to do something. I'll show you on screen." }] },
+  { id: "learn", t: "How lessons work", g: "start", k: "lesson, skill, level, star, path, learn, practise, practice, exercise, progress, unlock, next lesson, how do i learn",
+    a: "Each level has six skills. Open a skill, tap Practise, and the instrument lights up where to play. Finish the exercises to earn stars and unlock the next skill.",
+    s: [{ view: "learn", say: "Lessons are on the Learn tab." }, { point: "#lrn-level", say: "Your level is a list of skills. Each skill is a short lesson." },
+      { tap: "#lrn-level .skill", say: "Tap a skill to open it." }, { point: "#sh-body", say: "Read the short note only when you need it. The playing is the lesson." },
+      { point: "#sh-practice", say: "Practise opens the instrument and lights up the keys or frets. Wait for me pauses until you play the right note." },
+      { tap: "#sh-close", say: "Close it with the arrow. You can open any skill at any time." }] },
+  { id: "switch-inst", t: "Switch between piano and guitar", g: "start", k: "change instrument, switch instrument, guitar or piano, which instrument, change to guitar, change to piano, choose instrument",
+    a: "On the Learn tab, use the Piano and Guitar buttons under your name. Each instrument keeps its own level.",
+    s: [{ view: "learn", say: "On the Learn tab" }, { point: "#lrn-inst", say: "these two buttons choose your instrument. Each one keeps its own level and stars." }] },
+  { id: "progress", t: "Stars, levels, streaks and XP", g: "start", k: "stars, xp, streak, rank, level up, points, score, progress, how do i level up, rank, badge",
+    a: "You earn stars on every exercise, XP for each one, and a streak for practising on consecutive days. Ranks rise as your XP grows.",
+    s: [{ view: "learn", say: "Your progress is at the top of Learn." }, { point: "#lrn-hero", say: "Your streak and rank are here. Practise a little every day to keep the streak going." },
+      { view: "me", say: "The Me tab shows everything in detail." }, { point: "#me-prog", say: "Your progress per level." }, { point: "#me-awards", say: "And your diplomas and awards, once you earn them." }] },
+  { id: "today", t: "Today's session", g: "start", k: "today, daily, session, what should i practise, what should i practice, plan, daily goal, recommendation",
+    a: "Today's session is a short plan of up to three things: a warm-up, a new skill and a song. Finish all three for bonus XP.",
+    s: [{ view: "learn", say: "Today's session is on the Learn tab." }, { point: "#lrn-today", say: "It picks a warm-up, a new skill and a piece for you. Finish all three for bonus XP." }] },
+  { id: "exams", t: "Exams, diplomas and certificates", g: "start", k: "exam, certificate, diploma, award, checkpoint, test, graduate, qualification, pass, final",
+    a: "Each unit ends with a checkpoint and each level with an exam. Pass the exams to earn diplomas you can view and keep.",
+    s: [{ view: "learn", say: "Exams sit at the end of each unit and level on the Learn tab." }, { point: "#lrn-level", say: "Scroll down a level to find the unit checkpoint and the level exam." },
+      { view: "me", say: "Diplomas you earn are kept on the Me tab." }, { point: "#me-awards", say: "Tap one to view it." }] },
+  { id: "tutor", t: "The online tutor", g: "start", k: "tutor, ai, ask question, chatbot, generate lesson, new lesson, extra lesson, online help",
+    a: "The Ask tutor button opens an AI tutor that writes extra lessons and answers any question. It needs an internet connection. I work offline and know the app.",
+    s: [{ view: "learn", say: "The tutor needs the internet." }, { point: "#tutor-fab", say: "This button opens the AI tutor. It writes extra lessons and answers any music question. I, the guide, work offline and know how the app works." }] },
+
+  /* ---------------- piano ---------------- */
+  { id: "piano-basics", t: "Piano basics", g: "piano", k: "piano, keys, white keys, black keys, keyboard, how to play piano, start piano, first notes, learn piano, layout, octave, open piano",
+    a: "White keys are named A to G and repeat. Black keys come in groups of two and three. The note C is the white key just left of the two black keys. Slide your finger along the strip to move around.",
+    s: gdToStage("piano").concat([
+      { say: "This is the piano. The white keys are named with letters from A to G, and then they repeat." },
+      { say: "Black keys come in groups of two and three. That pattern is how you find your way around.", light: { notes: ["C#4", "D#4", "F#4", "G#4", "A#4"] } },
+      { say: "C is the white key just to the left of every group of two black keys. Watch them light up.", light: { notes: ["C3", "C4", "C5"] } },
+      { keys: ["C4", "D4", "E4", "F4", "G4"], gap: 600, say: "Now I'll play five white keys in a row, C D E F G. Each step to the right is a higher sound." },
+      { point: "#pl-strip", say: "This small strip is the whole keyboard. Drag the window on it to move to lower or higher notes." },
+      { point: "#pl-left", say: "Or use the arrows to jump an octave at a time." },
+      { say: "Tap lower on a key for a louder note. Now you try, and press Next when you're ready." }]) },
+  { id: "piano-notes", t: "Where is a note on the piano?", g: "piano", k: "find note, where is c, where is the note, note names, names of notes, c d e f g a b, sharps, flats, middle c, locate note",
+    a: "Ask me like this: where is F sharp? I'll light up every one on the piano. Middle C is the C near the middle of the keyboard.",
+    s: gdToStage("piano").concat([{ say: "Middle C is the C near the middle of the keyboard, just left of the group of two black keys.", light: { notes: ["C4"] } }, { keys: ["C4"], say: "Here it is. Press it." },
+      { say: "Ask me 'where is F sharp' or any other note, and I'll find it for you." }]) },
+  { id: "piano-sounds", t: "Change the piano sound", g: "piano", k: "sound, instrument sound, change sound, organ, electric piano, strings, different sound, tone, voice, keys sound, e-piano",
+    a: "Use the Sound menu at the top of the piano screen to switch between the grand piano and other sounds.",
+    s: gdToStage("piano").concat([{ point: "#pl-sound", say: "The sound menu is here at the top." },
+      { point: "#pl-sound", say: "I'll pick a different sound and it plays three notes so you can hear it.", fn: function () { var s = document.getElementById("pl-sound"); if (s && s.options.length > 1) { s.selectedIndex = 1; s.dispatchEvent(new Event("change", { bubbles: true })); } } },
+      { wait: 1500 },
+      { fn: function () { var s = document.getElementById("pl-sound"); if (s) { s.selectedIndex = 0; s.dispatchEvent(new Event("change", { bubbles: true })); } }, say: "And back to the grand piano.", wait: 1500 }]) },
+  { id: "piano-options", t: "Piano options: note names, sustain, chords, big keys", g: "piano", k: "options, settings piano, note names, key guide, sustain, pedal, chord mode, big keys, left handed, left-handed, key letters, accessibility, bigger keys, hide letters",
+    a: "Tap the three dots at the top of the stage. There you can turn note names and the key guide on or off, hold notes with Sustain, play whole chords with one finger, enlarge the keys, and switch to left-handed.",
+    s: gdToStage("piano").concat([{ tap: "#pl-more", unless: "#pl-opts", say: "Tap the three dots to open the options." },
+      { point: "#pl-opts", say: "Key guide lights the notes your lesson wants. Note names prints the letters on the keys." },
+      { point: "#pl-opts .chip|Sustain", say: "Sustain keeps the notes ringing, like the pedal on a piano." },
+      { tap: "#pl-opts .chip|Chords", say: "Chords turns every key into a full chord. Let me try it." }, { tap: "#pl-more", when: "#pl-opts", say: "Closing the menu." },
+      { keys: ["C4"], say: "One key now plays three notes at once." }, { wait: 800 },
+      { tap: "#pl-more", unless: "#pl-opts" }, { tap: "#pl-opts .chip|Chords", say: "Turning it off again." }, { tap: "#pl-more", when: "#pl-opts" },
+      { say: "Big keys and Left-handed are there too if they help your hands." }]) },
+  { id: "piano-keys", t: "Play the piano with the computer keyboard", g: "piano", k: "computer keyboard, keyboard shortcut, laptop keys, type to play, shortcut keys, qwerty, play with keys, pc keyboard",
+    a: "On a computer, the letters Z to slash play the lower octave, Q to the right bracket play the upper octave, and the number row plays the black keys. Turn on Key letters in the options to see them on the keys.",
+    s: gdToStage("piano").concat([{ tap: "#pl-more", unless: "#pl-opts", say: "Open the options." }, { tap: "#pl-opts .chip|Key letters", say: "Key letters prints the computer key on each piano key." }, { tap: "#pl-more", when: "#pl-opts" },
+      { say: "Now the bottom row of letters, Z to slash, plays the lower octave. The row above, Q to the right bracket, plays the upper octave, and the numbers are the black keys." }]) },
+
+  /* ---------------- guitar ---------------- */
+  { id: "guitar-basics", t: "Guitar basics", g: "guitar", k: "guitar, strings, frets, how to play guitar, learn guitar, start guitar, open guitar, neck, fretboard, string names, tuning, e a d g b e",
+    a: "A guitar has six strings. From the thickest to the thinnest they are E, A, D, G, B and E. A fret number tells you which fret to press; zero means the open string.",
+    s: gdToStage("guitar").concat([
+      { say: "This is the guitar. It has six strings. From the thickest at the top to the thinnest at the bottom they are E, A, D, G, B and E." },
+      { gfrets: [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [5, 0]], gap: 650, say: "Here are the six open strings, one by one." },
+      { say: "Pressing a string just behind a fret makes the note higher. Each fret is one step up." },
+      { gfrets: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]], gap: 650, say: "Watch the low E string climb one fret at a time." },
+      { point: "#pl-chords", say: "On the right are chord buttons. Tap one to strum a whole chord." }, { say: "Drag across the strings to strum them yourself. Now you try." }]) },
+  { id: "guitar-chords", t: "Guitar chords", g: "guitar", k: "chord, chords, strum chord, am, c chord, g chord, d chord, e chord, em, finger positions, chord shapes, learn chords, open chords",
+    a: "Tap any chord button on the right of the guitar to strum it and see the finger dots. Ask me for a specific one, like 'how do I play G'.",
+    s: gdToStage("guitar").concat([{ say: "The ten everyday chords are on the right.", point: "#pl-chords" },
+      { chords: ["C"], say: "C. The dots show where your fingers go." }, { play: { chord: "G" }, say: "And G. Notice the dots move." },
+      { chords: ["Am", "Em"], gap: 1700, say: "A minor and E minor are the easiest two to start with." },
+      { say: "Ask me 'how do I play F' or any other chord name, and I'll show you." }]) },
+  { id: "guitar-strum", t: "Strumming", g: "guitar", k: "strum, strumming, rhythm, strumming pattern, down up, play rhythm, hit the strings, drag strings, pick",
+    a: "Drag your finger across the strings to strum them, down and up, in time with the beat. Start slowly with four down strums per bar, then add up strums between them.",
+    s: gdToStage("guitar").concat([{ chords: ["Am", "Am", "Am", "Am"], gap: 1100, say: "Here are four even down strums on A minor. Count one, two, three, four." },
+      { chords: ["G", "G", "G", "G"], gap: 700, say: "Now faster. Keep your wrist loose and let it swing." },
+      { say: "Turn the backing beat on to practise strumming in time. Ask me how." }]) },
+
+  /* ---------------- play along ---------------- */
+  { id: "beat", t: "Backing beat: play with a drummer", g: "play", k: "beat, backing beat, drums, drummer, backing track, play along, accompaniment, bass and chords, tempo, rhythm, band, metronome beat",
+    a: "On the instrument screen, tap Beat. Choose a style, set the speed, and press Start. You can add a bass and chords in the key you choose.",
+    s: gdToStage("piano").concat([{ tap: "#pl-beat", say: "The Beat button opens the backing band." }, { point: "#pl-beatpop [data-style=rock]", say: "Pick a style. There's rock, pop, funk, reggae, jazz and more." },
+      { tap: "#pl-beatpop [data-style=pop]", say: "I'll choose Pop." }, { point: "#bt-tempo", say: "This sets the speed." },
+      { tap: "#pl-beatpop [data-opt=acc]", say: "Add bass and chords gives you a full band in the key you pick." }, { point: "#bt-prog", say: "And the chord progression." },
+      { tap: "#bt-go", say: "Start beat. It counts you in first." }, { keys: ["C4", "E4", "G4", "E4"], gap: 800, say: "Now I play along." }, { wait: 3000 },
+      { tap: "#bt-go", say: "Stop it with the same button." }]) },
+  { id: "songs", t: "Songs to perform", g: "play", k: "songs, song, piece, perform, listen, play a song, music pieces, tune, repertoire, play along song",
+    a: "The Songs tab has pieces for your instrument. Tap one, listen, then perform it. Notes scroll toward you and you are scored on notes and timing.",
+    s: [{ view: "songs", say: "Songs are real pieces for your instrument." }, { point: "#sg-inst", say: "Choose piano or guitar here." }, { tap: "#sg-list .skill", say: "Tap a piece to open it." },
+      { point: "#sg-listen", say: "Listen plays it for you first." }, { point: "#sg-play", say: "Perform lets you play it yourself and gives you a score." }, { tap: "#sg-close", say: "Close it with the arrow." }] },
+  { id: "ear", t: "Ear training", g: "play", k: "ear training, ear, listen, hear notes, identify, interval, recognise chord, pitch, aural, train my ear",
+    a: "Ear training is inside each level's list of skills. You hear a sound and pick what it was. It is part of the level exams.",
+    s: [{ view: "learn", say: "Ear training lives inside the levels on the Learn tab." }, { point: "#lrn-level", say: "Scroll to the Skills part of a level and you'll find it. You hear a sound and choose what it was." }] },
+
+  /* ---------------- tools ---------------- */
+  { id: "tuner", t: "Tune your guitar", g: "tools", k: "tuner, tune, tuning, out of tune, tune guitar, tune piano, pitch, microphone, string sharp flat, how to tune",
+    a: "Open Tools, tap the tuner, play one string at a time, and turn the peg until the needle is in the middle. Allow the microphone when asked.",
+    s: [{ view: "tools", say: "The tuner is on the Tools tab." }, { point: "#tool-tuner", say: "It listens through your microphone. Play one string at a time and hold it." },
+      { point: "#tn-strings", say: "Pick the string you want to tune." }, { point: "#tn-needle", say: "The needle shows if you're flat, to the left, or sharp, to the right. Turn the peg until it sits in the middle." },
+      { point: "#tn-btn", say: "Press Start to begin listening. The sound is analysed on your device and never recorded." }] },
+  { id: "metronome", t: "The metronome", g: "tools", k: "metronome, tempo, bpm, click, keep time, beat count, speed, slow down, steady, timing",
+    a: "The metronome clicks at a steady speed so you keep time. Set the beats per minute, choose the beats per bar, and press Start. Tap tempo copies a speed you tap.",
+    s: [{ view: "tools", say: "The metronome is on the Tools tab." }, { point: "#mt-bpm", say: "This is the speed in beats per minute. Lower is slower." },
+      { tap: "#mt-down", say: "Minus makes it slower." }, { point: "#mt-beats", say: "Choose how many beats are in a bar." }, { point: "#mt-tap", say: "Tap tempo copies a speed you tap with your finger." },
+      { tap: "#mt-go", say: "Press Start." }, { wait: 3000 }, { tap: "#mt-go", say: "And press it again to stop." }] },
+  { id: "finder", t: "Chord and scale finder", g: "tools", k: "chord finder, scale finder, find chord, which notes, notes in chord, chord notes, chord library, look up chord",
+    a: "The chord finder shows the notes of any chord on a piano and a guitar neck. Choose the root note and the type, and tap Hear it.",
+    s: [{ view: "tools", say: "The chord finder is on the Tools tab." }, { point: "#tool-find", say: "Choose a root note and a chord type." }, { point: "#fd-keys", say: "The notes light up on a piano." },
+      { point: "#fd-neck", say: "And a guitar neck shows one way to play it." }, { tap: "#fd-hear", say: "Hear it plays the chord." }] },
+
+  /* ---------------- the rest of the app ---------------- */
+  { id: "settings", t: "Settings", g: "app", k: "settings, volume, name, change name, theme, dark mode, light mode, reset, delete data, options, preferences, app volume, clear progress",
+    a: "Me, then Settings. You can change your name, the volume, the theme between light and dark, and clear your data.",
+    s: [{ view: "me", say: "Settings are on the Me tab." }, { tap: ".menurow[data-page=settings]", say: "Tap Settings." }, { point: "#pg-body", say: "Here you can change your name, the app volume and the theme between light, dark and automatic." },
+      { tap: "#pg-close", say: "Close it with the arrow." }] },
+  { id: "offline", t: "Using the app offline", g: "app", k: "offline, no internet, no wifi, without internet, airplane mode, download, saved lessons, install, add to home screen, pwa, install app",
+    a: "After the first visit, everything except the online tutor works offline: lessons, instruments, tools, songs, the Studio and me. Install it from your browser menu to open it like an app.",
+    s: [{ view: "me", say: "After your first visit, YoBeat works without internet." }, { point: "#me-net", say: "This shows your connection." }, { point: "#install-panel", say: "To install it, use Add to Home Screen on iPhone or Install app in the browser menu on Android and desktop." },
+      { point: "#me-lib", say: "Lessons from the online tutor can be saved here to use offline." }] },
+  { id: "help", t: "Help and troubleshooting", g: "app", k: "help, problem, not working, no sound, cant hear, can't hear, silent, bug, broken, mic not working, too small, error, fix",
+    a: "No sound? Check the volume and silent mode, and tap a key once, because browsers start sound after a tap. Tuner not hearing you? Allow the microphone in your browser. Instrument too small? Turn the phone sideways.",
+    s: [{ view: "me", say: "The Help page answers common problems." }, { tap: ".menurow[data-page=help]", say: "Tap Help and how it works." }, { point: "#pg-body", say: "No sound? Check your volume and silent mode, and tap a key once. Tuner not hearing you? Allow the microphone. Instrument too small? Turn the phone sideways." },
+      { tap: "#pg-close", say: "Close it with the arrow." }] },
+  { id: "privacy", t: "Privacy", g: "app", k: "privacy, data, tracking, ads, account, private, safe, personal information, who sees my data",
+    a: "YoBeat has no accounts, no ads and no tracking. Your progress stays on your device. Only the online tutor sends your message to an AI service.",
+    s: [{ view: "me", say: "Your data stays on your device." }, { tap: ".menurow[data-page=privacy]", say: "The Privacy page explains everything." }, { point: "#pg-body", say: "No accounts, no ads and no tracking. Only the online tutor sends what you type to an AI service." }, { tap: "#pg-close", say: "Closing it." }] },
+
+  /* ---------------- the Studio ---------------- */
+  { id: "studio-intro", t: "What the Studio is", g: "studio", k: "studio, what is the studio, record music, make music, produce, daw, recording studio, music studio, overview studio, studio layout, studio tour",
+    a: "The Studio is a recording studio inside the app. You add tracks, play or record into them, edit the notes, mix, add effects, tune voices and export your song.",
+    s: gdToStudio().concat([
+      { point: "#st-heads", say: "This is the Studio. On the left are your tracks, one row each." },
+      { point: "#st-scroll", say: "The timeline is in the middle. Notes and recordings appear here, and the playhead moves along it." },
+      { point: ".st-top", say: "The top bar has play, record, the speed, the key, and Export." },
+      { point: ".st-tabs", say: "The tabs underneath hold the tools: Edit, Mixer, Effects, Keyboard, Record, Chords, Loops, Automate and Voice." },
+      { point: "#st-play", say: "Play starts your song, and the space bar does too." }, { point: "#st-export", say: "Export saves your song as a WAV, MP3, separate stems or a MIDI file." },
+      { say: "Ask me to make a song in the Studio and I'll build one while you watch." }]) },
+  { id: "studio-make-song", t: "Make a song in the Studio (watch me)", g: "studio", k: "make a song, make a beat, create song, create music, build a song, compose, write a song, produce a beat, make a track, make music in the studio, make a beat in the studio, new song, start a song, demo, make me a song",
+    a: "I'll build a short song from scratch in the Studio: a chord progression, a drum groove, a bass line and a melody, then play it back. Watch what I tap.",
+    s: gdToStudio().concat([
+      { say: "Let's build a song from nothing. First, a fresh project." },
+      { tap: "#st-proj", say: "Songs holds all your projects." }, { tap: "#sm-blank", say: "A new blank song. Your other songs are safe, they're saved." },
+      { set: "#st-bpm", value: 96, say: "I'll set a relaxed speed, 96 beats per minute." },
+      gdStTab("chords", "Now the Chords tab. This is where a song gets its harmony."),
+      { set: ".st-panel select", value: "Pop (I V vi IV)", say: "I'll pick a progression. This is the one behind hundreds of pop songs: one, five, six, four." },
+      { tap: ".st-panel .chip|Arpeggio (eighths)", say: "And I'll play those chords on the piano as a flowing arpeggio." },
+      gdStTab("loops", "Next, drums. The Loops tab has ready-made grooves."),
+      { tap: ".st-panel .chip|Pop", say: "Pop groove. It adds a new drum track." },
+      { tap: ".st-add", say: "Now a bass line. Add track." }, { tap: "#st-menu button|Bass", say: "Bass." },
+      gdStTab("chords", "Back to Chords."), { tap: ".st-panel .chip|Root and fifth", say: "Root and fifth gives a simple, solid bass that follows the chords." },
+      gdStTab("loops", "Finally a melody."), { tap: ".st-panel .chip|Rising line", say: "A riff written to fit our key, played on a synth lead." },
+      { tap: "#st-play", say: "Now listen to what we made." }, { wait: 9000, say: "That's a piano, drums, bass and a lead, all made from a few taps." },
+      { tap: "#st-play", say: "Stop it." },
+      { say: "Everything is editable. Tap a track and use the Edit tab to change notes, or the Mixer to balance the sound. Save it with Export." }]) },
+  { id: "studio-tracks", t: "Tracks: add, mute, solo, record-arm", g: "studio", k: "track, tracks, add track, new track, mute, solo, arm, r m s, delete track, duplicate track, rename track, track types, instruments in studio",
+    a: "Tap Add track and choose an instrument: audio, piano, guitar, e-piano, bass, drums, strings pad, synth lead, organ, marimba or 808 sub bass. R arms a track for recording, M mutes it and S plays only that track.",
+    s: gdToStudio().concat([{ tap: ".st-add", say: "Add track opens the list of instruments." }, { point: "#st-menu", say: "Audio is for your voice or imported sound. The others are instruments you play or draw notes for." }, { tap: "#st-menu button|Synth lead", say: "I'll add a synth lead." },
+      { point: ".st-h.sel .rarm", say: "R means record-arm. The armed track is the one that records." }, { point: ".st-h.sel [data-a=mute]", say: "M mutes the track." }, { point: ".st-h.sel [data-a=solo]", say: "S plays only this track, so you can hear it alone." },
+      { tap: ".st-h.sel [data-a=menu]", say: "The three dots let you duplicate, clear or delete the track." }]) },
+  { id: "studio-record", t: "Record your voice or an instrument", g: "studio", k: "record, recording, record voice, sing, microphone, mic, record guitar, record vocals, take, overdub, punch in, count in, lead in",
+    a: "Add an audio track, arm it with R, press the red Record button, and sing or play. A count-in and click keep you on the beat. Use headphones if you turn on monitoring.",
+    s: gdToStudio().concat([gdStTab("rec", "The Record tab sets up your microphone."), { point: "#st-inm", say: "Press Test input to check your level. The bar should reach the middle, not the red." },
+      { point: ".st-panel .chip|Hear myself", say: "Monitoring lets you hear yourself, but use headphones or it will feed back." },
+      { point: "#st-count", say: "Count-in gives you a bar of clicks before recording starts." }, { point: "#st-metro", say: "Click is the metronome." },
+      { point: "#st-rec", say: "Arm an audio track with R, then press this red button. Press it again to stop. Each take appears on the track." },
+      { point: ".st-panel .chip|Punch", say: "Punch lets you re-record only one section." }]) },
+  { id: "studio-keyboard", t: "Play and record notes", g: "studio", k: "play notes, record notes, studio keyboard, midi keyboard, piano roll record, record piano, play piano in studio, live notes, midi, usb keyboard",
+    a: "Select an instrument track and open the Keyboard tab. Play the on-screen keys or your computer keyboard. Arm the track and press Record to capture what you play as notes. A MIDI keyboard also works where the browser supports it.",
+    s: gdToStudio().concat([gdStTab("keys", "The Keyboard tab is an on-screen keyboard for the selected track."), { point: ".st-panel", say: "Play it with your finger, or with your computer keys, the same layout as the piano screen." },
+      { point: ".st-h.sel .rarm", say: "To record, arm this track with R." }, { point: "#st-rec", say: "Then press Record and play. What you play is captured as notes you can edit." }]) },
+  { id: "studio-edit", t: "Edit notes (piano roll)", g: "studio", k: "edit notes, piano roll, move note, delete note, draw note, quantize, transpose, fix notes, note editing, change notes, select notes, velocity",
+    a: "Select an instrument track and open Edit. Tap the grid to add a note, drag to move or stretch it, and press Delete to remove it. Drums have one lane per drum.",
+    s: gdToStudio().concat([{ tap: ".st-h", say: "Select a track by tapping it." }, gdStTab("edit", "The Edit tab shows the notes of the selected track."), { point: ".st-panel", say: "Tap the grid to add a note. Drag a note to move it, or drag its edge to make it longer. Select a note and press Delete to remove it." },
+      { say: "The Edit tab also has buttons to snap notes to the grid, transpose them and change their loudness." }]) },
+  { id: "studio-chords", t: "Chords, progressions and patterns", g: "studio", k: "chord progression, chords tab, harmony, generate chords, chord track, suggest chords, what chord next, play chords, accompaniment, bass line, arpeggio, strum pattern, comp",
+    a: "The Chords tab lets you choose a ready progression or build your own with suggestions for what usually comes next. Then pick a style and it writes the notes on the selected track.",
+    s: gdToStudio().concat([{ fn: gdInstTrack }, gdStTab("chords", "The Chords tab writes music from chords."), { point: ".st-panel select", say: "Choose a ready-made progression here, or build your own below." },
+      { set: ".st-panel select", value: "Sad (vi IV I V)", say: "I'll pick a sad one." }, { point: ".st-chords", say: "These are the chords of your song, one per bar. Tap one to hear it." },
+      { point: ".st-panel h4|what usually comes", say: "And these buttons suggest what usually comes next after the last chord." },
+      { tap: ".st-panel .chip|Held chords", say: "Now a style. Held chords plays each chord for a whole bar." }, { point: ".st-panel .chip|Arpeggio", say: "Arpeggio plays the chord notes one at a time." },
+      { tap: "#st-play", say: "Listen." }, { wait: 5000 }, { tap: "#st-play", say: "Stop." }]) },
+  { id: "studio-loops", t: "Loops, riffs and sound effects", g: "studio", k: "loops, loop library, drum loop, riff, melody, sound effects, sfx, riser, impact, snare roll, vinyl, samples, groove, drum pattern",
+    a: "The Loops tab drops in drum grooves, melody riffs that fit your key, and sound effects such as risers and impacts. Each one lands on a new track at the playhead.",
+    s: gdToStudio().concat([gdStTab("loops", "The Loops tab is a library."), { point: ".st-panel .chip|Rock", say: "Drum grooves, in many styles." }, { tap: ".st-panel .chip|Funk", say: "I'll add a funk groove." },
+      { point: ".st-panel .chip|Scale run", say: "Melody riffs are written to fit your key." }, { point: ".st-panel .chip|Riser", say: "Sound effects such as risers and snare rolls build energy into a drop. They are made inside the app." },
+      { say: "Everything here is original, so it's safe to use in your own music." }]) },
+  { id: "studio-feel", t: "Arpeggiator, swing and humanize", g: "studio", k: "arpeggiator, arpeggio, swing, humanize, groove feel, make it human, robotic, timing feel, shuffle",
+    a: "On the Chords tab, the arpeggiator turns chords into runs of single notes. Swing makes off-beat notes bouncy. Humanize adds small timing and loudness slips so it sounds played, not programmed.",
+    s: gdToStudio().concat([{ fn: gdInstTrack }, gdStTab("chords", "These tools are at the bottom of the Chords tab."), { point: ".st-panel .cta|Arpeggiate", say: "Arpeggiate spreads each chord into single notes. Choose the rate and direction first." },
+      { point: ".st-panel .st-sl", say: "Swing slides the off-beat notes later for a bouncy feel. Humanize adds small human mistakes." }]) },
+  { id: "studio-mixer", t: "The mixer: volume and pan", g: "studio", k: "mixer, volume, level, pan, balance, loudness, fader, group bus, master volume, mix, too loud, too quiet, stereo",
+    a: "The Mixer has one strip per track with a volume fader and a pan knob that moves the sound left or right. Group buses let several tracks share a channel, and the master strip controls the whole song.",
+    s: gdToStudio().concat([gdStTab("mixer", "The Mixer shows one strip per track."), { point: ".st-mix", say: "Each strip has a volume fader and a pan control, which places the sound left or right." },
+      { point: ".st-addbus", say: "A group bus lets you mix, say, all the drums together." }, { say: "Keep the loudest part below the red so the sound doesn't distort." }]) },
+  { id: "studio-fx", t: "Effects: reverb, echo, EQ, compressor", g: "studio", k: "effects, fx, reverb, echo, delay, eq, equalizer, compressor, chorus, distortion, drive, deesser, phaser, flanger, insert effect, make it sound better, sound professional, polish",
+    a: "The Effects tab has reverb, echo, EQ and a compressor for each track, plus insert effects like chorus, drive and a de-esser, and a master chain with a limiter for the whole song.",
+    s: gdToStudio().concat([gdStTab("fx", "The Effects tab shapes the sound of the selected track."), { point: ".st-panel", say: "Reverb adds space, as if in a room. Echo repeats the sound. The EQ boosts or cuts low, middle and high. The compressor evens out loud and quiet." },
+      { say: "Insert effects like chorus, drive and de-esser stack in a chain. Pick a ready preset to start, and use Measure to check your levels." }]) },
+  { id: "studio-auto", t: "Automation", g: "studio", k: "automation, automate, fade in, fade out, volume change over time, draw curve, change over time, pan automation, swell",
+    a: "Automation records how volume, pan, reverb or echo change over time. Pick a parameter and draw a curve on the track, for example to fade a part out.",
+    s: gdToStudio().concat([gdStTab("auto", "Automation changes a setting over time."), { point: ".st-ascroll", say: "Pick what to change, like volume, then click on the timeline to add points and drag them to draw a curve." }, { say: "A line that slopes down at the end is a fade-out." }]) },
+  { id: "studio-voice", t: "Auto-tune and voice tools", g: "studio", k: "auto tune, autotune, pitch correction, voice, vocal, harmony, double, thicken, sing in tune, fix pitch, vocals, formant, voice character",
+    a: "Record a voice, select its clip, and open the Voice tab. Snap pitches to your key for auto-tune, move single notes by hand, add harmonies, thicken it with a double, or change its character.",
+    s: gdToStudio().concat([gdStTab("pitch", "The Voice tab works on a recorded clip."), { point: ".st-panel", say: "Select a recording first. The tool finds each sung note and shows it as a block. Snap all moves every note onto the nearest note of your song's key, which is auto-tune." },
+      { say: "You can also drag a block to retune one note, add a harmony a third above, thicken it with a double, or change the voice character." }]) },
+  { id: "studio-export", t: "Save and share your song", g: "studio", k: "export, save, download, share, wav, mp3, midi, stems, backup, send song, bounce, render, file, open project",
+    a: "Tap Export. You can save a WAV or MP3, every track separately as stems, a MIDI file, or a backup file that you can open again later. Songs also save automatically on this device.",
+    s: gdToStudio().concat([{ tap: "#st-export", say: "Export has everything you need to share your music." }, { point: "#st-menu", say: "WAV is the best quality, MP3 is small enough to send, stems give you each track separately, MIDI gives you the notes, and a backup file lets you open the song again later, even on another device." },
+      { tap: "#st-proj", say: "Your songs also save automatically, and this button lists them all." }, { tap: "#sm-x", say: "Closing it." }]) },
+  { id: "studio-blocks", t: "Music blocks: move, repeat, split", g: "studio", k: "block, blocks, move part, move a section of a track, repeat part, copy part, split block, delete block, drag music, rearrange, arrange track, loop a part",
+    a: "Notes on an instrument track are grouped into blocks. Tap a block to select it, drag it to move it, and use the buttons that appear to Repeat it, Split it at the playhead, or Delete it.",
+    s: gdToStudio().concat([{ point: "#st-scroll", say: "On an instrument track the notes sit inside blocks. Tap a block to select it." },
+      { say: "Drag a selected block along the track to move it. Buttons appear for Repeat, which copies it right after itself, Split at playhead, which cuts it in two, and Delete block." },
+      { say: "Everything is undoable, so try things freely." }]) },
+  { id: "studio-sections", t: "Sections: repeat or move whole bars", g: "studio", k: "section, sections, select bars, repeat bars, move bars, delete bars, arrange song, copy chorus, repeat chorus, reorder song, song structure, verse chorus, cut bars",
+    a: "Tap Sections, then drag on the ruler to choose some bars. Then you can Repeat them, move them Earlier or Later, or Delete them, and every track follows together.",
+    s: gdToStudio().concat([{ tap: ".st-secbtn", say: "The Sections button lets you choose whole bars across every track." },
+      { point: "#st-scroll", say: "Now tap or drag along the ruler at the top of the timeline to choose the bars, for example your chorus." },
+      { say: "Buttons appear: Repeat copies those bars right after themselves, Earlier and Later move them, and Delete bars removes them. All tracks, chords and automation travel together, so your song structure stays in sync." },
+      { tap: ".st-secbtn", say: "Press Sections again to go back to normal editing." }]) },
+  { id: "studio-undo", t: "Undo, redo and shortcuts", g: "studio", k: "undo, redo, mistake, shortcut, keyboard shortcut, space bar, spacebar, escape, delete key, home key, hotkey, oops",
+    a: "The arrows at the top undo and redo. Space plays and stops, Home goes back to the start, Delete removes the selected note or clip, and Escape closes menus and the Studio.",
+    s: gdToStudio().concat([{ point: "#st-undo", say: "Undo takes back your last change." }, { point: "#st-redo", say: "And redo brings it back." }, { point: "#st-play", say: "On a computer, the space bar plays and stops, Home goes back to the start, and Delete removes the selected note or clip. Escape closes menus." }]) },
+  { id: "studio-tempo", t: "Tempo, key and loop", g: "studio", k: "tempo studio, bpm studio, change speed, change key, key signature, scale, loop section, repeat, loop playback, count in, click, metronome studio, time",
+    a: "At the top, set the BPM speed and the key and scale of your song. Loop repeats a section you choose by Shift-dragging on the ruler. Click is the metronome and Count-in plays a bar before recording.",
+    s: gdToStudio().concat([{ point: "#st-bpm", say: "BPM is the speed of your song." }, { point: "#st-key", say: "Key and scale tell the Studio which notes belong. Chord suggestions and riffs follow them." },
+      { point: "#st-loop", say: "Loop repeats a section. Shift-drag on the ruler to choose which part." }, { point: "#st-metro", say: "Click is a metronome that plays while you record." }]) },
+  { id: "studio-songs", t: "Your Studio songs: save, open, new", g: "studio", k: "projects, my songs, open song, new song studio, delete song, rename song, load project, switch song, saved songs, where are my songs",
+    a: "The Songs button lists every project. Open one, start a new blank song or a starter beat, or delete one. Name your song with the box at the top. Everything saves automatically.",
+    s: gdToStudio().concat([{ point: "#st-song", say: "Name your song here." }, { tap: "#st-proj", say: "The Songs button lists every project." }, { point: "#sm-pop", say: "Start a new song with a starter beat..." }, { point: "#sm-blank", say: "...or a blank one." }, { point: "#sm-list", say: "Your saved songs are listed here. Open or delete them." }, { tap: "#sm-x", say: "Closing it." }]) }
+];
+
 /* ==== 300-studio-core.js ==== */
   /* =====================================================================
      STUDIO: a multitrack studio inside YoBeat. This file is the engine:
@@ -6289,10 +7032,10 @@ function stEncodeMp3(buf, kbps, progress) {
   ];
   function sTour(i) {
     i = i || 0; var s = ST_TOUR[i], last = i === ST_TOUR.length - 1;
-    sModal("<div class=\"st-mh\"><h3></h3><button class=\"stb\" id=\"sm-x\" aria-label=\"Close\">&#10005;</button></div><p class=\"st-hint\" id=\"sm-t\"></p><div class=\"row\"><span class=\"st-hint\">" + (i + 1) + " of " + ST_TOUR.length + "</span><span class=\"st-sp\"></span><button class=\"chip\" id=\"sm-b\">Back</button><button class=\"cta\" id=\"sm-n\"></button></div>", function (c) {
+    sModal("<div class=\"st-mh\"><h3></h3><button class=\"stb\" id=\"sm-x\" aria-label=\"Close\">&#10005;</button></div><p class=\"st-hint\" id=\"sm-t\"></p><div class=\"row\"><span class=\"st-hint\">" + (i + 1) + " of " + ST_TOUR.length + "</span><span class=\"st-sp\"></span><button class=\"chip\" id=\"sm-g\">Ask the guide</button><button class=\"chip\" id=\"sm-b\">Back</button><button class=\"cta\" id=\"sm-n\"></button></div>", function (c) {
       c.querySelector("h3").textContent = s[0]; c.querySelector("#sm-t").textContent = s[1]; c.querySelector("#sm-n").textContent = last ? "Start making music" : "Next";
       function done() { try { localStorage.setItem("yobeat-studio-tour", "1"); } catch (e) {} sQ("#st-modal").hidden = true; }
-      c.querySelector("#sm-x").onclick = done; c.querySelector("#sm-b").hidden = i === 0;
+      c.querySelector("#sm-x").onclick = done; c.querySelector("#sm-g").onclick = function () { done(); gdSheet(true); }; c.querySelector("#sm-b").hidden = i === 0;
       c.querySelector("#sm-b").onclick = function () { sTour(i - 1); }; c.querySelector("#sm-n").onclick = function () { if (last) done(); else sTour(i + 1); };
     });
   }
@@ -7504,7 +8247,7 @@ function stEncodeMp3(buf, kbps, progress) {
 /* ==== 900-init.js ==== */
   load();
   buildPlay();
-  buildKeys(); beatBuild(); buildStudio();
+  buildKeys(); beatBuild(); buildStudio(); buildGuide();
   buildLessons();
   buildTools();
   buildAcademy();
