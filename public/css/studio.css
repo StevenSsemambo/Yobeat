@@ -191,3 +191,18 @@
   .st[data-view="mix"] .st-tabs [data-tab]:not([data-tab="mixer"]):not([data-tab="fx"]):not([data-tab="auto"]),
   .st[data-view="sounds"] .st-tabs [data-tab]:not([data-tab="loops"]) { display: none; }
 }
+
+.st-modes { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 12px; font-weight: 800; }
+.st-steps { display: grid; grid-template-columns: 64px repeat(var(--cols), 1fr); gap: 4px; align-items: center; font-size: 11px; font-weight: 800; }
+.st-steps button { height: 44px; min-width: 0; padding: 0; border: 0; border-radius: 6px; background: var(--s-p2); cursor: pointer; }
+.st-steps button.alt { background: var(--s-bg); }
+.st-steps button[aria-pressed="true"] { background: var(--s-acc); }
+.st-knobs { display: flex; justify-content: space-between; gap: 2px; }
+.st-knob { display: flex; flex-direction: column; align-items: center; position: relative; min-width: 0; font-size: 10px; }
+.st-dial { display: block; width: 36px; height: 36px; border-radius: 50%; border: 2px solid var(--tc, var(--s-acc)); background: linear-gradient(var(--s-ink), var(--s-ink)) 50% 4px / 3px 11px no-repeat var(--s-bg); }
+.st-strip .st-knob input { position: absolute; top: 10px; width: 40px; height: 44px; margin: 0; opacity: 0; writing-mode: vertical-lr; direction: rtl; touch-action: none; cursor: ns-resize; }
+.st-knob:focus-within .st-dial { outline: 2px solid #fff; }
+.st-pair { display: inline-flex; align-items: center; gap: 2px; }
+.st-pair[hidden] { display: none; }
+.st-pv { min-width: 36px; min-height: 36px; border: 0; border-radius: 8px; background: var(--s-p2); color: var(--s-acc); cursor: pointer; }
+.st-secbar select { min-height: 32px; border-radius: 8px; border: 1px solid var(--s-line); background: var(--s-bg); color: var(--s-ink); font: inherit; font-size: 12px; }

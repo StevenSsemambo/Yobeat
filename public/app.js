@@ -6913,6 +6913,7 @@ function stEncodeMp3(buf, kbps, progress) {
       Object.keys(t.auto || {}).forEach(function (k) { t.auto[k] = remap(t.auto[k], "t"); });
     });
     ST.proj.chords = remap(stChords(), "t");
+    ST.proj.marks = remap(ST.proj.marks, "t");
     if (op === "copy") ST.proj.bars += L / 4;
     if (op === "del") ST.proj.bars = Math.max(1, ST.proj.bars - L / 4);
     if (op === "right") ST.proj.bars = Math.max(ST.proj.bars, (b + L) / 4);
@@ -6941,6 +6942,16 @@ function stEncodeMp3(buf, kbps, progress) {
       var b = sEl("button", "stb sm wd", x[0]); b.setAttribute("data-sec", x[1]);
       b.onclick = function () { if (x[1] === "done") sSectionToggle(); else sSectionDo(x[1]); }; bar.appendChild(b);
     });
+    var sel = sEl("select"); sel.setAttribute("aria-label", "Name this section");
+    ["Name\u2026", "Intro", "Verse", "Chorus", "Bridge", "Outro", "No name"].forEach(function (n) { var o = sEl("option", "", n); o.value = n; sel.appendChild(o); });
+    sel.onchange = function () {
+      var n = sel.value; sel.selectedIndex = 0;
+      if (!SU.sec) { sToast("Drag along the bar numbers to choose bars first."); return; }
+      stPush(); ST.proj.marks = (ST.proj.marks || []).filter(function (m) { return m.t !== SU.sec[0]; });
+      if (n !== "No name") ST.proj.marks.push({ t: SU.sec[0], name: n });
+      stChanged(); sNeed();
+    };
+    bar.insertBefore(sel, bar.children[1]);
     SU.el.insertBefore(bar, sQ(".st-tabs"));
   }
 
@@ -7109,7 +7120,9 @@ function stEncodeMp3(buf, kbps, progress) {
   }
   /* lets the guide bring a hidden control into view before pointing at it */
   function sGuideReveal(sel) {
-    if (!SU.open || typeof sel !== "string" || window.innerWidth > 640) return;
+    if (!SU.open || typeof sel !== "string") return;
+    if (/st-r(scroll|cv|wrap)/.test(sel) && SU.drum === "steps") { SU.drum = "grid"; sPanel(); }
+    if (window.innerWidth > 640) return;
     var el = null; try { el = SU.el.querySelector(sel.split("|")[0]); } catch (e) {}
     if (!el) return;
     var v = el.hasAttribute("data-tab") ? sViewOf(el.getAttribute("data-tab")) : el.closest(".st-panel") ? sViewOf(SU.tab) : el.closest(".st-main, .st-secbar") ? "arrange" : null;
@@ -7347,6 +7360,7 @@ function stEncodeMp3(buf, kbps, progress) {
     }
     var lr = stLoopRange();
     c.fillStyle = "#101C17"; c.fillRect(0, 0, W, top);
+    (ST.proj.marks || []).forEach(function (mk) { c.font = "bold 10px sans-serif"; c.fillStyle = "#F2B33D"; c.fillText(mk.name, mk.t * z - sx + 4, top - 3); });
     if (SU.secOn && SU.sec) { var s0 = SU.sec[0] * z - sx, sw = (SU.sec[1] - SU.sec[0]) * z; c.fillStyle = "rgba(120,180,255,0.45)"; c.fillRect(s0, 0, sw, top); c.fillStyle = "rgba(120,180,255,0.14)"; c.fillRect(s0, top, sw, H - top); }
     if (stPunchOk() || (ST.punch && ST.punchA != null)) { c.fillStyle = "rgba(229,72,77,0.28)"; c.fillRect(ST.punchA * z - sx, 0, (ST.punchB - ST.punchA) * z, top); c.fillStyle = "rgba(229,72,77,0.08)"; c.fillRect(ST.punchA * z - sx, top, (ST.punchB - ST.punchA) * z, H - top); c.fillStyle = "#E5484D"; c.fillRect(ST.punchA * z - sx, 0, 2, H); c.fillRect(ST.punchB * z - sx - 2, 0, 2, H); }
     if (lr) { c.fillStyle = "rgba(221,178,82,0.25)"; c.fillRect(lr[0] * z - sx, 0, (lr[1] - lr[0]) * z, top); c.fillStyle = "rgba(221,178,82,0.07)"; c.fillRect(lr[0] * z - sx, top, (lr[1] - lr[0]) * z, H - top); }
@@ -7517,7 +7531,8 @@ function stEncodeMp3(buf, kbps, progress) {
     else if (SU.tab === "loops") sLoops(p, t);
     else if (!t) p.appendChild(sEl("p", "st-hint", "Add a track to start."));
     else if (t.kind === "audio") sClipTools(p, t);
-    else sRoll(p, t);
+    else if (t.kind === "drums" && sDrumMode() === "steps") sSteps(p, t);
+    else { if (t.kind === "drums") sDrumSwitch(p); sRoll(p, t); }
   }
   function sSlider(label, val, min, max, step, on, fmt) {
     var w = sEl("label", "st-sl"), v = sEl("b", "", fmt ? fmt(val) : String(val)), i = sEl("input"); i.type = "range"; i.min = min; i.max = max; i.step = step; i.value = val;
@@ -7542,9 +7557,10 @@ function stEncodeMp3(buf, kbps, progress) {
       var vol = sSlider("Volume", Math.round(t.vol * 100), 0, 100, 1, function (v, fin) { if (fin) stPush(); t.vol = v / 100; stFx(t); }, function (v) { return v + "%"; });
       var fr = sEl("div", "st-fader"), lvl = sEl("div", "st-lvl"); lvl.dataset.id = t.id; lvl.appendChild(sEl("i")); fr.appendChild(vol); fr.appendChild(lvl); s.appendChild(fr);
       if (!SU.metering) { SU.metering = true; requestAnimationFrame(sMeters); }
-      s.appendChild(sSlider("Pan", Math.round(t.pan * 100), -100, 100, 1, function (v, fin) { if (fin) stPush(); t.pan = v / 100; stFx(t); }, function (v) { return v === 0 ? "C" : (v < 0 ? "L" : "R") + Math.abs(v); }));
-      s.appendChild(sSlider("Reverb", t.fx.rev, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); t.fx.rev = v; stFx(t); }, function (v) { return Math.round(v * 100) + "%"; }));
-      s.appendChild(sSlider("Echo", t.fx.dly, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); t.fx.dly = v; stFx(t); }, function (v) { return Math.round(v * 100) + "%"; }));
+      var knobs = sEl("div", "st-knobs"); s.appendChild(knobs);
+      knobs.appendChild(sKnob(sSlider("Pan", Math.round(t.pan * 100), -100, 100, 1, function (v, fin) { if (fin) stPush(); t.pan = v / 100; stFx(t); }, function (v) { return v === 0 ? "C" : (v < 0 ? "L" : "R") + Math.abs(v); })));
+      knobs.appendChild(sKnob(sSlider("Reverb", t.fx.rev, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); t.fx.rev = v; stFx(t); }, function (v) { return Math.round(v * 100) + "%"; })));
+      knobs.appendChild(sKnob(sSlider("Echo", t.fx.dly, 0, 1, 0.05, function (v, fin) { if (fin) stPush(); t.fx.dly = v; stFx(t); }, function (v) { return Math.round(v * 100) + "%"; })));
       if (!isBus && buses.length) {
         var o = sEl("select"); o.setAttribute("aria-label", "Output of " + t.name);
         var m = sEl("option", "", "Out: Master"); m.value = ""; o.appendChild(m);
@@ -8285,22 +8301,22 @@ function stEncodeMp3(buf, kbps, progress) {
     var br = sEl("select"); [1, 2, 4, 8].forEach(function (n) { var o = sEl("option", "", n + (n === 1 ? " bar" : " bars")); o.value = n; br.appendChild(o); }); br.value = bars; br.onchange = function () { SU.loopBars = Number(br.value); };
     var lb = sEl("label", "st-f", "Length of a drum loop"); lb.appendChild(br); h.appendChild(lb); box.appendChild(h);
     var d = sEl("div", "st-tools"); d.appendChild(sEl("h4", "", "Drum grooves")); var dr = sEl("div", "row");
-    stDrumStyles().forEach(function (s) { var b = sEl("button", "chip", s.name || s.id); b.onclick = function () { var st0 = sLoopStart(), n = Math.max(1, Math.min(8, SU.loopBars)); stPush(); stEnsure(); var t = stNewTrack("drums"); t.name = (s.name || s.id) + " loop"; t.notes = stDrumLoop(s.id, n, st0); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + n * 4); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + t.name); }; dr.appendChild(b); });
+    stDrumStyles().forEach(function (s) { var b = sEl("button", "chip", s.name || s.id); b.onclick = function () { var st0 = sLoopStart(), n = Math.max(1, Math.min(8, SU.loopBars)); stPush(); stEnsure(); var t = stNewTrack("drums"); t.name = (s.name || s.id) + " loop"; t.notes = stDrumLoop(s.id, n, st0); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + n * 4); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + t.name); }; sPair(dr, b, function () { sPrevNotes("drums", stDrumLoop(s.id, 1, 0)); }); });
     d.appendChild(dr); box.appendChild(d);
     var find = sEl("input", "st-find"); find.type = "search"; find.placeholder = "Search sounds"; find.setAttribute("aria-label", "Search sounds");
-    find.oninput = function () { var q = find.value.trim().toLowerCase(); box.querySelectorAll(".chip").forEach(function (c) { c.hidden = c.textContent.toLowerCase().indexOf(q) < 0; }); };
+    find.oninput = function () { var q = find.value.trim().toLowerCase(); box.querySelectorAll(".st-pair").forEach(function (c) { c.hidden = c.textContent.toLowerCase().indexOf(q) < 0; }); };
     box.insertBefore(find, box.firstChild);
     var rf = sEl("div", "st-tools"); rf.appendChild(sEl("h4", "", "Melody riffs in " + ST_NOTE[P.key] + " " + P.scale));
     rf.appendChild(sEl("p", "st-hint", "Original riffs written by scale degree, so they always fit your key. Try them on a lead, pluck or piano."));
     var rr = sEl("div", "row");
-    ST_RIFFS.forEach(function (r, i) { var b = sEl("button", "chip", r.n); b.onclick = function () { var st0 = sLoopStart(); stPush(); stEnsure(); var k = SU.riffKind || "lead", t = stNewTrack(k); t.name = r.n; t.notes = stRiff(i, st0, P.key, P.scale); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + r.bars * 4); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + r.n); }; rr.appendChild(b); });
+    ST_RIFFS.forEach(function (r, i) { var b = sEl("button", "chip", r.n); b.onclick = function () { var st0 = sLoopStart(); stPush(); stEnsure(); var k = SU.riffKind || "lead", t = stNewTrack(k); t.name = r.n; t.notes = stRiff(i, st0, P.key, P.scale); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + r.bars * 4); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + r.n); }; sPair(rr, b, function () { sPrevNotes(SU.riffKind || "lead", stRiff(i, 0, P.key, P.scale)); }); });
     var ks = sEl("select"); [["lead", "on a synth lead"], ["pluck", "on a marimba"], ["piano", "on a piano"], ["guitar", "on a guitar"], ["organ", "on an organ"]].forEach(function (x) { var o = sEl("option", "", x[1]); o.value = x[0]; ks.appendChild(o); }); ks.value = SU.riffKind || "lead"; ks.onchange = function () { SU.riffKind = ks.value; };
     rf.appendChild(ks); rf.appendChild(rr); box.appendChild(rf);
     var fx = sEl("div", "st-tools"); fx.appendChild(sEl("h4", "", "Sound effects"));
     fx.appendChild(sEl("p", "st-hint", "Made inside the app, no downloads and no copyright worries. Risers and snare rolls build into a drop; impacts mark it."));
     var fr = sEl("div", "row"), lens = { riser: 8, downlifter: 4, impact: 4, snareroll: 4, vinyl: 16 };
-    ST_SFX.forEach(function (x) { var b = sEl("button", "chip", x[1]); b.onclick = function () { var st0 = sLoopStart(), beats = lens[x[0]]; stEnsure(); initAudio(); var buf = stSfxBuffer(x[0], beats), id = stId(); ST.abuf[id] = buf; stPush(); var t = stNewTrack("audio"); t.name = x[1].split(" (")[0]; t.clips.push({ id: stId(), buf: id, start: st0, off: 0, dur: buf.duration, gain: 1 }); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + beats); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + t.name); }; fr.appendChild(b); });
-    fx.appendChild(fr); box.appendChild(fx); p.appendChild(box);
+    ST_SFX.forEach(function (x) { var b = sEl("button", "chip", x[1]); b.onclick = function () { var st0 = sLoopStart(), beats = lens[x[0]]; stEnsure(); initAudio(); var buf = stSfxBuffer(x[0], beats), id = stId(); ST.abuf[id] = buf; stPush(); var t = stNewTrack("audio"); t.name = x[1].split(" (")[0]; t.clips.push({ id: stId(), buf: id, start: st0, off: 0, dur: buf.duration, gain: 1 }); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + beats); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + t.name); }; sPair(fr, b, function () { sPrev(function (out) { var n = ctx.createBufferSource(); n.buffer = stSfxBuffer(x[0], lens[x[0]]); n.connect(out); n.start(); }); }); });
+    fx.appendChild(fr); box.appendChild(fx); sInstruments(box); p.appendChild(box);
   }
 
   /* ---------- export: MP3, stems, song files ---------- */
@@ -8359,6 +8375,74 @@ function stEncodeMp3(buf, kbps, progress) {
     });
     var head = chunk("MThd", [0, 1, 0, tracks.length, ppq >> 8, ppq & 255]), all = head.concat.apply(head, tracks);
     sDownload(new Blob([new Uint8Array(all)], { type: "audio/midi" }), (ST.proj.name || "song").replace(/[^\w\- ]+/g, "") + ".mid"); sToast("Saved the MIDI file");
+  }
+
+/* ==== 311-studio-extras.js ==== */
+  /* ---------- step sequencer, sound previews and mixer knobs ---------- */
+  function sDrumMode() { return SU.drum || (SU.drum = window.innerWidth <= 640 ? "steps" : "grid"); }
+  function sDrumSwitch(p) {
+    var row = sEl("div", "st-modes");
+    ["steps", "grid"].forEach(function (m) {
+      var b = sEl("button", "stb sm wd", m === "steps" ? "Steps" : "Grid"); b.setAttribute("aria-pressed", sDrumMode() === m ? "true" : "false");
+      b.onclick = function () { SU.drum = m; sPanel(); }; row.appendChild(b);
+    });
+    p.appendChild(row); return row;
+  }
+  function sSteps(p, t) {
+    var cols = window.innerWidth <= 640 ? 8 : 16, len = cols * 0.25, pages = Math.ceil(ST.proj.bars * 4 / len);
+    var page = SU.step = Math.max(0, Math.min(pages - 1, SU.step || 0)), from = page * len, row = sDrumSwitch(p);
+    [["\u2039", -1], ["\u203a", 1]].forEach(function (x, i) {
+      var b = sEl("button", "stb sm", x[0]); b.setAttribute("aria-label", i ? "Next steps" : "Earlier steps"); b.onclick = function () { SU.step += x[1]; sPanel(); }; row.appendChild(b);
+    });
+    row.appendChild(sEl("span", "", "Bar " + (Math.floor(from / 4) + 1) + (len < 4 ? ", beats " + (from % 4 + 1) + "\u2013" + (from % 4 + len) : "")));
+    var grid = sEl("div", "st-steps"); grid.style.setProperty("--cols", cols);
+    ST_DRUM.forEach(function (name, lane) {
+      grid.appendChild(sEl("span", "", name));
+      for (var i = 0; i < cols; i++) (function (at) {
+        function hits() { return t.notes.filter(function (n) { return n.m === lane && Math.abs(n.t - at) < 0.12; }); }
+        var b = sEl("button", Math.floor(at) % 2 ? "alt" : ""); b.setAttribute("aria-label", name + " at beat " + (at + 1)); b.setAttribute("aria-pressed", hits().length ? "true" : "false");
+        b.onclick = function () {
+          var h = hits(); stPush();
+          if (h.length) t.notes = t.notes.filter(function (n) { return h.indexOf(n) < 0; });
+          else { t.notes.push({ id: stId(), m: lane, t: at, d: 0.25, v: 0.8 }); sPrevNotes("drums", [{ m: lane, t: 0, d: 0.25, v: 0.8 }]); }
+          b.setAttribute("aria-pressed", h.length ? "false" : "true"); stChanged(); sNeed();
+        };
+        grid.appendChild(b);
+      })(from + i * 0.25);
+    });
+    p.appendChild(grid);
+  }
+  /* previews play through their own gain, so starting one silences the last */
+  function sPrev(play) {
+    stEnsure(); initAudio();
+    if (SU.pv) SU.pv.disconnect();
+    SU.pv = ctx.createGain(); SU.pv.gain.value = 0.8; SU.pv.connect(ctx.destination); play(SU.pv);
+  }
+  function sPrevNotes(kind, notes) {
+    sPrev(function (out) {
+      var t0 = ctx.currentTime + 0.05, spb = stSpb();
+      notes.forEach(function (n) { stPlayNote({ kind: kind }, n, t0 + n.t * spb, { in: out }); });
+    });
+  }
+  function sPair(row, chip, play) {
+    var w = sEl("span", "st-pair"), b = sEl("button", "st-pv", "\u25b6"); b.setAttribute("aria-label", "Preview " + chip.textContent);
+    b.onclick = play; w.appendChild(b); w.appendChild(chip); row.appendChild(w);
+  }
+  function sInstruments(box) {
+    var s = sEl("div", "st-tools"), r = sEl("div", "row"); s.appendChild(sEl("h4", "", "Instruments"));
+    Object.keys(ST_KINDS).forEach(function (k) {
+      if (k === "audio" || k === "drums") return;
+      var b = sEl("button", "chip", ST_KINDS[k].n);
+      b.onclick = function () { stPush(); var t = stNewTrack(k); ST.proj.tracks.push(t); ST.sel = t.id; stRebuild(); sHeads(); sSize(); sPanel(); stChanged(); sToast("Added " + t.name); };
+      var low = k === "bass" || k === "sub" ? 36 : 60;
+      sPair(r, b, function () { sPrevNotes(k, [0, 4, 7].map(function (i, n) { return { m: low + i, t: n * 0.5, d: 0.6, v: 0.8 }; })); });
+    });
+    s.appendChild(r); box.appendChild(s);
+  }
+  function sKnob(el) {
+    var i = el.querySelector("input"), dial = sEl("span", "st-dial");
+    function turn() { dial.style.transform = "rotate(" + (-135 + 270 * (i.value - i.min) / (i.max - i.min)) + "deg)"; }
+    el.classList.add("st-knob"); el.insertBefore(dial, i); i.addEventListener("input", turn); turn(); return el;
   }
 
 /* ==== 900-init.js ==== */
