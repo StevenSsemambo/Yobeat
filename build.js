@@ -10,7 +10,7 @@ function build() {
   const app = "(function () {\n" + parts.join("\n") + "})();\n";
   fs.writeFileSync(path.join(PUB, "app.js"), app);
   const h = crypto.createHash("sha1");
-  [app].concat(["index.html", "css/tokens.css", "css/base.css", "css/stage.css", "css/studio.css", "css/console.css", "css/learn.css", "css/look.css", "css/shell.css", "manifest.webmanifest"]
+  [app].concat(["index.html", "css/tokens.css", "css/base.css", "css/stage.css", "css/studio.css", "css/console.css", "css/learn.css", "css/look.css", "css/shell.css", "manifest.webmanifest", "rec-worklet.js", "tick-worker.js"]
     .map(f => fs.readFileSync(path.join(PUB, f), "utf8"))).forEach(x => h.update(x));
   const sw = fs.readFileSync(path.join(SRC, "sw.js"), "utf8").replace("__BUILD__", h.digest("hex").slice(0, 10));
   fs.writeFileSync(path.join(PUB, "sw.js"), sw);

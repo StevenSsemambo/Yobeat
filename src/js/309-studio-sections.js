@@ -51,6 +51,7 @@
       Object.keys(t.auto || {}).forEach(function (k) { t.auto[k] = remap(t.auto[k], "t"); });
     });
     ST.proj.chords = remap(stChords(), "t");
+    ST.proj.marks = remap(ST.proj.marks, "t");
     if (op === "copy") ST.proj.bars += L / 4;
     if (op === "del") ST.proj.bars = Math.max(1, ST.proj.bars - L / 4);
     if (op === "right") ST.proj.bars = Math.max(ST.proj.bars, (b + L) / 4);
@@ -79,5 +80,15 @@
       var b = sEl("button", "stb sm wd", x[0]); b.setAttribute("data-sec", x[1]);
       b.onclick = function () { if (x[1] === "done") sSectionToggle(); else sSectionDo(x[1]); }; bar.appendChild(b);
     });
+    var sel = sEl("select"); sel.setAttribute("aria-label", "Name this section");
+    ["Name\u2026", "Intro", "Verse", "Chorus", "Bridge", "Outro", "No name"].forEach(function (n) { var o = sEl("option", "", n); o.value = n; sel.appendChild(o); });
+    sel.onchange = function () {
+      var n = sel.value; sel.selectedIndex = 0;
+      if (!SU.sec) { sToast("Drag along the bar numbers to choose bars first."); return; }
+      stPush(); ST.proj.marks = (ST.proj.marks || []).filter(function (m) { return m.t !== SU.sec[0]; });
+      if (n !== "No name") ST.proj.marks.push({ t: SU.sec[0], name: n });
+      stChanged(); sNeed();
+    };
+    bar.insertBefore(sel, bar.children[1]);
     SU.el.insertBefore(bar, sQ(".st-tabs"));
   }
