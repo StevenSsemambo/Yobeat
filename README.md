@@ -160,4 +160,4 @@ Limits: recording needs microphone permission; Bluetooth headphones add delay (u
 - **New sounds**: strings pad, synth lead, organ, marimba pluck, 808 sub bass (all synthesised, no downloads).
 - **Export**: WAV, MP3 (lamejs, LGPL, in `public/vendor/`, loaded only when needed and cached offline), stems zip, MIDI, and a `.yobeatstudio` backup file (a zip with project.json and PCM audio) that can be opened again.
 - **First-time tour** (the ? button replays it) and phone improvements (hide panel, bigger touch targets).
-- Tests: see the Studio test scripts; engine code is in `src/js/305-studio-compose.js`.
+- Tests: `python3 tests/studio_test.py` (Playwright). Composing engine code is in `src/js/305-studio-compose.js`.

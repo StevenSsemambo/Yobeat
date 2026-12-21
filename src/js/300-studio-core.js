@@ -61,23 +61,23 @@
       return new Promise(function (ok, no) {
         var tx = db.transaction(store, mode), r = fn(tx.objectStore(store));
         tx.oncomplete = function () { ok(r && r.result); };
-        tx.onerror = function () { no(tx.error); };
+        tx.onerror = tx.onabort = function () { no(tx.error); }; /* a full disk aborts the transaction */
       });
     });
   }
   function stSave() {
     if (!ST.proj) return Promise.resolve();
     ST.proj.saved = Date.now();
-    var p = JSON.parse(JSON.stringify(ST.proj)), ids = {};
+    var p = JSON.parse(JSON.stringify(ST.proj)), ids = {}, bufs = ST.abuf;
     p.tracks.forEach(function (t) { t.clips.forEach(function (c) { ids[c.buf] = 1; }); });
     return stTx("projects", "readwrite", function (s) { return s.put(p); }).then(function () {
       return Promise.all(Object.keys(ids).map(function (k) {
-        var b = ST.abuf[k];
+        var b = bufs[k];
         if (!b || b.saved) return null;
         var chs = []; for (var c = 0; c < b.numberOfChannels; c++) chs.push(b.getChannelData(c).slice());
-        return stTx("audio", "readwrite", function (s) { return s.put({ sr: b.sampleRate, ch: chs }, ST.proj.id + ":" + k); }).then(function () { b.saved = true; });
+        return stTx("audio", "readwrite", function (s) { return s.put({ sr: b.sampleRate, ch: chs }, p.id + ":" + k); }).then(function () { b.saved = true; });
       }));
-    }).then(function () { ST.dirty = false; stEmit("saved"); }).catch(function () {});
+    }).then(function () { ST.dirty = false; ST.saveFailed = false; stEmit("saved"); }).catch(function () { ST.saveFailed = true; stEmit("savefail"); });
   }
   var stSaveT = 0;
   function stChanged(skipUndo) {
@@ -115,8 +115,14 @@
   /* ---------- undo: snapshots of the project without the recordings themselves ---------- */
   function stSnap() { return JSON.stringify(ST.proj); }
   function stPush() {
-    ST.undo.push(stSnap()); if (ST.undo.length > 60) ST.undo.shift();
-    ST.redo = []; stChanged();
+    var snap = ST.pre != null ? ST.pre : stSnap();
+    if (ST.undo[ST.undo.length - 1] !== snap) { ST.undo.push(snap); if (ST.undo.length > 60) ST.undo.shift(); }
+    ST.redo = []; stChanged(); stEmit("history");
+  }
+  /* record one undo step for a drag that has finished, only if it really changed something */
+  function stCommit(before) {
+    if (before == null || stSnap() === before) return;
+    ST.pre = before; stPush(); ST.pre = null;
   }
   function stRestore(js) {
     var keepSel = ST.sel; ST.proj = JSON.parse(js);
@@ -354,6 +360,7 @@
     var d = Math.max(0.12, len);
     g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.9 * vel, t + 0.012); g.gain.setValueAtTime(0.9 * vel, t + d * 0.85); g.gain.exponentialRampToValueAtTime(0.001, t + d + 0.12);
     lp.connect(g); g.connect(cur); o.start(t); o2.start(t); o.stop(t + d + 0.2); o2.stop(t + d + 0.2);
+    return { off: function (when) { o.stop(when); o2.stop(when); } };
   }
   function stDrumHit(lane, t, vel) {
     var file = ["kick-01", "snare-01", "hihat-closed", "hihat-open", "tom-01", "crash-01"][lane], b = file && BEAT.buf[file];
@@ -372,9 +379,10 @@
     var spb = stSpb(), g = ctx.createGain(), len = Math.max(0.05, n.d * spb);
     g.gain.value = n.v == null ? 0.8 : n.v; g.connect(ch.in); cur = g;
     if (tr.kind === "drums") { if (n.m === 6 || n.m === 7) { stDrumHit(n.m, t, 1); } else stDrumHit(n.m, t, 1); }
-    else if (tr.kind === "bass") stBass(n.m, t, len, 1);
-    else if (ST_KINDS[tr.kind].syn) stSynth(ST_KINDS[tr.kind].syn, n.m, t, len, 1);
-    else (INSTR[ST_KINDS[tr.kind].inst] || INSTR.piano)(midiFreq(n.m), t, len);
+    else if (tr.kind === "bass") return { g: g, h: stBass(n.m, t, len, 1) };
+    else if (ST_KINDS[tr.kind].syn) return { g: g, h: stSynth(ST_KINDS[tr.kind].syn, n.m, t, len, 1) };
+    else return { g: g, h: (INSTR[ST_KINDS[tr.kind].inst] || INSTR.piano)(midiFreq(n.m), t, len) };
+    return { g: g };
   }
   /* a clip plays with short fades at both ends (no clicks), longer ones you set, and takes can be muted */
   var ST_MINFADE = 0.006;
@@ -707,6 +715,7 @@
           var s = e.data[0] & 0xf0, m = e.data[1], v = e.data[2];
           if (s === 0x90 && v > 0) stLive(m, v / 127, true);
           else if (s === 0x80 || (s === 0x90 && v === 0)) stLive(m, 0, false);
+          else if (s === 0xb0 && m === 64) stSustain(v >= 64); /* sustain pedal */
         };
       };
       acc.inputs.forEach(hook);
@@ -714,19 +723,46 @@
       ST.midiAcc = acc; stEmit("midi");
     }).catch(function () { ST.midi = false; });
   }
-  var stHeld = {};
+  /* live playing: a note sounds for as long as the key is held (or the sustain pedal is down) */
+  var stHeld = {}, stPedal = false;
+  /* how long each sound may ring while held, and how fast it dies on release (seconds) */
+  var ST_HOLD = { piano: [Infinity, 0.25], guitar: [4, 0.2], keys: [2, 0.2], bass: [8, 0.1], pad: [30, 0.6], lead: [30, 0.16], organ: [30, 0.08], sub: [6, 0.2], pluck: [0.5, 0] };
   function stLive(m, vel, down) {
     if (!ST.proj) return;
+    if (!down) {
+      var h = stHeld[m]; if (!h) return;
+      h.key = false;
+      if (!stPedal) stRelease(m);
+      return;
+    }
     var tr = stLiveTrack(); if (!tr) return;
     stEnsure();
     if (!ST.chans[tr.id]) stRebuild();
-    if (down) {
-      if (stHeld[m]) return; stHeld[m] = 1;
-      stPlayNote(tr, { m: tr.kind === "drums" ? (m % 8) : m, t: 0, d: 0.5, v: 0.4 + 0.6 * vel }, ctx.currentTime + 0.005, ST.chans[tr.id]);
-      stRecNote(tr.kind === "drums" ? (m % 8) : m, 0.4 + 0.6 * vel, true);
-    } else { delete stHeld[m]; stRecNote(tr.kind === "drums" ? (m % 8) : m, 0, false); }
-    stEmit("live:" + m + ":" + (down ? 1 : 0));
+    if (stHeld[m]) { if (stHeld[m].key) return; stRelease(m); } /* struck again while the pedal holds it */
+    var lane = tr.kind === "drums" ? (m % 8) : m, v = 0.4 + 0.6 * vel, hold = ST_HOLD[tr.kind];
+    /* a sampled piano note takes "Infinity"; its synth stand-in needs a real number */
+    var len = hold ? hold[0] : 0.5; if (len === Infinity && smpNear(m) < 0) len = 4;
+    var note = stPlayNote(tr, { m: lane, t: 0, d: len / stSpb(), v: v }, ctx.currentTime + 0.005, ST.chans[tr.id]);
+    stHeld[m] = { key: true, lane: lane, note: note, rel: hold ? hold[1] : 0 };
+    stRecNote(lane, v, true);
+    stEmit("live:" + m + ":1");
   }
+  function stRelease(m) {
+    var h = stHeld[m]; if (!h) return;
+    delete stHeld[m];
+    if (h.rel && h.note) { /* drums and plucks just ring out */
+      var now = ctx.currentTime + 0.006, g = h.note.g.gain;
+      g.cancelScheduledValues(now); g.setTargetAtTime(0, now, h.rel / 4);
+      if (h.note.h && h.note.h.off) { try { h.note.h.off(now + h.rel * 1.5, h.rel); } catch (e) {} }
+    }
+    stRecNote(h.lane, 0, false);
+    stEmit("live:" + m + ":0");
+  }
+  function stSustain(on) {
+    stPedal = on;
+    if (!on) Object.keys(stHeld).forEach(function (m) { if (!stHeld[m].key) stRelease(Number(m)); });
+  }
+  function stAllOff() { stPedal = false; Object.keys(stHeld).forEach(function (m) { stRelease(Number(m)); }); }
 
   /* ---------- audio tools: tune a voice to a key, clean up, fade, normalise ---------- */
   function stMono(b) {

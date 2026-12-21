@@ -201,6 +201,7 @@ function stSynth(syn, m, t, len, vel) {
   }
   g.connect(cur);
   stops.forEach(function (o) { try { o.stop(end + 0.05); } catch (e) {} });
+  return { off: function (when) { stops.forEach(function (o) { try { o.stop(when); } catch (e) {} }); } };
 }
 
 /* ---------- project files: one .yobeatstudio file holds the song and its recordings (a zip) ---------- */

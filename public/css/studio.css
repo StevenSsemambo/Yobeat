@@ -147,3 +147,18 @@
   .st-panel select, .st-panel input[type=number] { min-height: 38px; }
 }
 @media (pointer: coarse) { .stb { min-height: 40px; min-width: 40px; } .st-panel .chip { min-height: 40px; } }
+
+.stb.warn { background: var(--s-rec); border-color: var(--s-rec); color: #fff; }
+#st-more, .st-break { display: none; }
+.st-top + .st-main { min-height: 90px; }
+@media (max-width: 640px) {
+  .st-top { flex-wrap: wrap; overflow-x: visible; row-gap: 6px; }
+  .st-top .st-break { display: block; flex: 0 0 100%; height: 0; margin-top: -6px; }
+  .st-top .st-sp:not(.st-break) { display: none; }
+  #st-more { display: inline-block; }
+  .st-top .st-x { display: none; }
+  .st.more .st-top .st-x { display: inline-flex; align-items: center; justify-content: center; }
+  .st-panel { height: 46vh; }
+  .st-panel .st-rbar:has(+ .st-rwrap) { flex-wrap: nowrap; overflow-x: auto; }
+  .st-panel .st-rbar:has(+ .st-rwrap) > * { flex: 0 0 auto; }
+}

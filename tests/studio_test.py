@@ -1,0 +1,85 @@
+"""Studio regression checks. Run after `node build.js`:
+   pip install playwright && playwright install chromium && python3 tests/studio_test.py"""
+import os, subprocess, sys, time
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "public")
+HOOK = """
+localStorage.setItem('yobeat-studio-tour','1');
+const c = AudioNode.prototype.connect;
+AudioNode.prototype.connect = function (d, ...a) { if (this instanceof AnalyserNode && d instanceof AudioDestinationNode) window.__an = this; return c.call(this, d, ...a); };
+const input = { onmidimessage: null };
+window.__midi = (...d) => input.onmidimessage({ data: d });
+navigator.requestMIDIAccess = async () => ({ inputs: new Map([['t', input]]) });
+"""
+LEVEL = "(()=>{const d=new Float32Array(__an.fftSize);__an.getFloatTimeDomainData(d);return Math.max(...d.map(Math.abs))})()"
+failed = []
+
+def check(name, ok):
+    print(("ok   " if ok else "FAIL ") + name)
+    if not ok: failed.append(name)
+
+srv = subprocess.Popen([sys.executable, "-m", "http.server", "8799", "-d", ROOT], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1)
+try:
+    with sync_playwright() as p:
+        b = p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
+        def studio(w, h, touch=False):
+            pg = b.new_page(viewport={"width": w, "height": h}, has_touch=touch)
+            errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.add_init_script(HOOK); pg.goto("http://localhost:8799"); pg.wait_for_timeout(3000)
+            pg.evaluate("document.getElementById('open-studio').click()"); pg.wait_for_timeout(2000)
+            return pg, errors
+
+        pg, errors = studio(1366, 768)
+        colours = pg.eval_on_selector_all(".st-h", "a=>a.map(e=>e.style.getPropertyValue('--tc'))")
+        check("starter tracks have different colours", len(set(colours)) == 3)
+
+        pg.click(".st-tabs [data-tab=mixer]")
+        vol = lambda: pg.locator(".st-strip input[type=range]").first
+        old = vol().input_value(); vol().fill("20")
+        check("undo button enables after a slider", pg.is_enabled("#st-undo"))
+        pg.click("#st-undo"); pg.wait_for_timeout(300)
+        check("undo restores the slider", vol().input_value() == old)
+        pg.click("#st-redo"); pg.wait_for_timeout(300)
+        check("redo re-applies it", vol().input_value() == "20")
+
+        pg.locator(".st-h .st-kind").nth(2).click()
+        pg.click(".st-add"); pg.click("#st-menu >> text=Organ"); pg.click(".st-tabs [data-tab=keys]")
+        pg.evaluate("document.activeElement.blur()")
+        pg.wait_for_timeout(500)
+        pg.keyboard.down("z"); pg.wait_for_timeout(1500)
+        check("held organ note still sounds after 1.5 s", pg.evaluate(LEVEL) > 0.01)
+        pg.keyboard.up("z"); pg.wait_for_timeout(700)
+        check("it stops on release", pg.evaluate(LEVEL) < 0.005)
+        pg.evaluate("__midi(0xb0,64,127); __midi(0x90,60,100); __midi(0x80,60,0)"); pg.wait_for_timeout(1200)
+        check("sustain pedal holds the note", pg.evaluate(LEVEL) > 0.01)
+        pg.evaluate("__midi(0xb0,64,0)"); pg.wait_for_timeout(700)
+        check("pedal up releases it", pg.evaluate(LEVEL) < 0.005)
+
+        pg.wait_for_timeout(1800)
+        pg.evaluate("""() => { window.__put = IDBObjectStore.prototype.put;
+          IDBObjectStore.prototype.put = function (...a) { const r = __put.apply(this, a); this.transaction.abort(); return r; }; }""")
+        pg.fill("#st-song", "Full disk"); pg.locator("#st-song").blur(); pg.wait_for_timeout(2300)
+        check("failed save is shown", pg.inner_text("#st-proj") == "Not saved!")
+        pg.evaluate("() => { IDBObjectStore.prototype.put = __put; }")
+        pg.fill("#st-song", "Space again"); pg.locator("#st-song").blur(); pg.wait_for_timeout(2300)
+        check("warning clears once saving works", pg.inner_text("#st-proj") == "Songs")
+        check("no page errors on desktop", not errors)
+
+        pg, errors = studio(390, 780, True)
+        def on_screen(s):
+            r = pg.locator(s).bounding_box()
+            return bool(r) and r["x"] >= 0 and r["x"] + r["width"] <= 390
+        check("phone: main buttons on screen", all(on_screen(s) for s in ["#st-play", "#st-rec", "#st-export", "#st-more"]))
+        pg.screenshot(path="/tmp/phone-after.png")
+        kick = pg.evaluate("(()=>{const r=document.querySelector('.st-rscroll').getBoundingClientRect();return r.bottom})()")
+        check("phone: whole drum grid on screen", kick <= 780)
+        pg.click("#st-more")
+        check("phone: More shows the other controls", all(on_screen(s) for s in ["#st-bpm", "#st-loop", "#st-metro", "#st-help"]))
+        pg.screenshot(path="/tmp/phone-more.png")
+        check("no page errors on phone", not errors)
+        b.close()
+finally:
+    srv.kill()
+sys.exit(1 if failed else 0)

@@ -34,6 +34,7 @@
     }
     dr.fx.comp = 0.3; bs.fx.comp = 0.4; pn.fx.rev = 0.2; pn.vol = 0.65; bs.vol = 0.75; dr.vol = 0.7;
     p.tracks.push(dr, bs, pn);
+    p.tracks.forEach(function (t, i) { t.color = ST_COL[i]; });
     return p;
   }
 
@@ -50,18 +51,18 @@
       "<input class=\"st-name\" id=\"st-song\" aria-label=\"Song name\" maxlength=\"40\">" +
       "<button class=\"stb\" id=\"st-proj\">Songs</button>" +
       "<button class=\"stb\" id=\"st-undo\" aria-label=\"Undo\">&#8630;</button><button class=\"stb\" id=\"st-redo\" aria-label=\"Redo\">&#8631;</button>" +
-      "<span class=\"st-sp\"></span>" +
+      "<span class=\"st-sp st-break\"></span>" +
       "<button class=\"stb\" id=\"st-rew\" aria-label=\"Back to start\">&#9198;</button>" +
       "<button class=\"stb play\" id=\"st-play\" aria-label=\"Play\">&#9654;</button>" +
       "<button class=\"stb rec\" id=\"st-rec\" aria-label=\"Record\" aria-pressed=\"false\">&#9679;</button>" +
       "<div class=\"st-clock\"><b id=\"st-pos\">1.1.1</b><small id=\"st-time\">0:00.0</small></div>" +
-      "<label class=\"st-f\">BPM<input id=\"st-bpm\" type=\"number\" min=\"40\" max=\"220\" value=\"100\"></label>" +
-      "<label class=\"st-f\">Key<select id=\"st-key\"></select><select id=\"st-scale\"></select></label>" +
-      "<button class=\"stb\" id=\"st-loop\" aria-pressed=\"false\">Loop</button><button class=\"stb\" id=\"st-punch\" aria-pressed=\"false\" title=\"Punch in and out: re-record only a section\">Punch</button>" +
-      "<button class=\"stb\" id=\"st-metro\" aria-pressed=\"true\">Click</button>" +
-      "<button class=\"stb\" id=\"st-count\" aria-pressed=\"true\">Count-in</button>" +
-      "<canvas id=\"st-meter\" width=\"60\" height=\"28\" aria-label=\"Output level\"></canvas>" +
-      "<button class=\"stb\" id=\"st-export\">Export</button><button class=\"stb\" id=\"st-help\" aria-label=\"How the Studio works\">?</button>" +
+      "<label class=\"st-f st-x\">BPM<input id=\"st-bpm\" type=\"number\" min=\"40\" max=\"220\" value=\"100\"></label>" +
+      "<label class=\"st-f st-x\">Key<select id=\"st-key\"></select><select id=\"st-scale\"></select></label>" +
+      "<button class=\"stb st-x\" id=\"st-loop\" aria-pressed=\"false\">Loop</button><button class=\"stb st-x\" id=\"st-punch\" aria-pressed=\"false\" title=\"Punch in and out: re-record only a section\">Punch</button>" +
+      "<button class=\"stb st-x\" id=\"st-metro\" aria-pressed=\"true\">Click</button>" +
+      "<button class=\"stb st-x\" id=\"st-count\" aria-pressed=\"true\">Count-in</button>" +
+      "<canvas class=\"st-x\" id=\"st-meter\" width=\"60\" height=\"28\" aria-label=\"Output level\"></canvas>" +
+      "<button class=\"stb\" id=\"st-export\">Export</button><button class=\"stb\" id=\"st-more\" aria-expanded=\"false\">More</button><button class=\"stb st-x\" id=\"st-help\" aria-label=\"How the Studio works\">?</button>" +
       "</div>" +
       "<div class=\"st-main\"><div class=\"st-heads\" id=\"st-heads\"><div class=\"st-hin\" id=\"st-hin\"></div></div>" +
       "<div class=\"st-scroll\" id=\"st-scroll\"><div class=\"st-ghost\" id=\"st-ghost\"></div><canvas id=\"st-cv\"></canvas></div></div>" +
@@ -76,6 +77,7 @@
   function sWire() {
     var q = sQ;
     q("#st-back").onclick = sClose;
+    q("#st-more").onclick = function () { var on = SU.el.classList.toggle("more"); q("#st-more").setAttribute("aria-expanded", on ? "true" : "false"); sSize(); sNeed(); };
     q("#st-play").onclick = function () { if (ST.playing) stStop(true); else stPlay(); };
     q("#st-rew").onclick = function () { var was = ST.playing; stStop(); ST.pos = 0; if (was) stPlay(0); sNeed(); };
     q("#st-rec").onclick = function () {
@@ -112,13 +114,22 @@
     window.addEventListener("resize", function () { if (SU.open) { sSize(); sPanel(true); } });
     document.addEventListener("keydown", sKey);
     document.addEventListener("keyup", sKeyUp);
+    window.addEventListener("blur", stAllOff);
+    document.addEventListener("visibilitychange", function () { if (document.hidden && SU.open) { stAllOff(); if (ST.dirty) stSave(); } });
     ST.listeners.push(function (w) {
       if (!SU.open) return;
       if (w === "load") { sHeads(); sSize(); sPanel(); sFlags(); sNeed(); }
       else if (w === "transport") { sFlags(); sNeed(); }
-      else if (w === "saved") { q("#st-proj").textContent = "Songs"; }
+      else if (w === "history") sFlags();
+      else if (w === "saved") sSaveState(false);
+      else if (w === "savefail") sSaveState(true);
       else if (w.indexOf("live:") === 0) sLiveKey(w);
     });
+  }
+  function sSaveState(failed) {
+    var b = sQ("#st-proj"), was = b.classList.contains("warn");
+    b.classList.toggle("warn", failed); b.textContent = failed ? "Not saved!" : "Songs";
+    if (failed && !was) sToast("Could not save. The device may be out of space. Export a backup now, then free some space.");
   }
   function sFold(on) {
     SU.el.classList.toggle("fold", on); var b = sQ("#st-fold"); b.textContent = on ? "Show panel" : "Hide panel"; b.setAttribute("aria-expanded", on ? "false" : "true"); setTimeout(function () { sSize(); sNeed(); }, 0);
@@ -168,7 +179,7 @@
     }).then(go);
   }
   function sClose() {
-    stStop(); stSave(); sPrevStop();
+    stAllOff(); stStop(); stSave(); sPrevStop();
     try { if (ST.proj) localStorage.setItem("yobeat-studio-last", ST.proj.id); } catch (e) {}
     SU.open = false; SU.el.hidden = true; document.body.classList.remove("stage-open"); cancelAnimationFrame(SU.raf);
   }
@@ -387,13 +398,13 @@
       if (t.kind === "audio") {
         var h = sClipHit(t, i, p);
         if (h) {
-          var k = h.c, spb0 = stSpb(); stPush(); SU.selClip = k.id; ST.sel = t.id;
+          var k = h.c, spb0 = stSpb(), before = stSnap(); SU.selClip = k.id; ST.sel = t.id;
           if (h.z === "L") drag = { k: "trimL", clip: k, b0: beat, s0: k.start, o0: k.off, d0: k.dur };
           else if (h.z === "R") drag = { k: "trimR", clip: k, b0: beat, d0: k.dur };
           else if (h.z === "FI") drag = { k: "fi", clip: k };
           else if (h.z === "FO") drag = { k: "fo", clip: k };
           else drag = { k: "clip", clip: k, dx: beat - k.start };
-          void spb0; sPanel(); sNeed(); return;
+          drag.before = before; void spb0; sPanel(); sNeed(); return;
         }
         SU.selClip = null; sPanel(); sNeed(); return;
       }
@@ -418,7 +429,7 @@
       } else if (drag.k === "fi") { var k3 = drag.clip; k3.fi = Math.max(0, Math.min(k3.dur * 0.9, (beat - k3.start - 13 / ST.zoom) * stSpb())); sNeed(); }
       else if (drag.k === "fo") { var k4 = drag.clip; k4.fo = Math.max(0, Math.min(k4.dur * 0.9, (stClipEnd(k4) - beat - 13 / ST.zoom) * stSpb())); sNeed(); }
     });
-    cv.addEventListener("pointerup", function () { if (drag && drag.k !== "seek" && drag.k !== "seek2" && drag.k !== "loop") { stChanged(); if (drag.k === "punch") { sFlags(); if (SU.tab === "rec") sPanel(); } else sPanel(true); } drag = null; });
+    cv.addEventListener("pointerup", function () { if (drag && drag.before) stCommit(drag.before); if (drag && drag.k !== "seek" && drag.k !== "seek2" && drag.k !== "loop") { stChanged(); if (drag.k === "punch") { sFlags(); if (SU.tab === "rec") sPanel(); } else sPanel(true); } drag = null; });
     cv.addEventListener("dblclick", function () { SU.tab = "edit"; sPanel(); });
   }
   function sHeadsSel() { SU.el.querySelectorAll(".st-h").forEach(function (h, i) { h.classList.toggle("sel", ST.proj.tracks[i] && ST.proj.tracks[i].id === ST.sel); }); }
@@ -469,6 +480,7 @@
   function sPanel(light) {
     var p = sQ("#st-panel"); SU.roll = null; sFlags();
     if (light && SU.tab !== "mixer" && SU.tab !== "fx" && SU.tab !== "auto") return;
+    if (p.querySelector(".st-kb .down")) stAllOff();
     p.innerHTML = "";
     var t = stTrack(ST.sel);
     if (SU.tab === "mixer") sMixer(p);
@@ -486,8 +498,9 @@
   function sSlider(label, val, min, max, step, on, fmt) {
     var w = sEl("label", "st-sl"), v = sEl("b", "", fmt ? fmt(val) : String(val)), i = sEl("input"); i.type = "range"; i.min = min; i.max = max; i.step = step; i.value = val;
     w.appendChild(sEl("span", "", label)); w.appendChild(i); w.appendChild(v);
-    i.oninput = function () { v.textContent = fmt ? fmt(Number(i.value)) : i.value; on(Number(i.value), false); };
-    i.onchange = function () { on(Number(i.value), true); };
+    var before = null; /* the song as it was before this slider was touched, for undo */
+    i.oninput = function () { if (before == null && ST.proj) before = stSnap(); v.textContent = fmt ? fmt(Number(i.value)) : i.value; on(Number(i.value), false); };
+    i.onchange = function () { ST.pre = before; try { on(Number(i.value), true); } finally { ST.pre = null; before = null; } sFlags(); };
     return w;
   }
   function sFxTarget(sel) {
@@ -526,7 +539,7 @@
     add.onclick = function () { stPush(); var n = buses.length + 1; buses.push({ id: stId(), kind: "bus", name: "Group " + n, color: ST_COL[(ST.proj.tracks.length + n + 3) % ST_COL.length], vol: 0.8, pan: 0, mute: false, solo: false, fx: { hp: 20, eq: [0, 0, 0], comp: 0, rev: 0, dly: 0, dlyT: 0.5, ins: [] } }); stRebuild(); stChanged(); sPanel(); };
     row.appendChild(add);
     var m = sEl("div", "st-strip master"); m.appendChild(sEl("b", "", "Master"));
-    m.appendChild(sSlider("Volume", Math.round(ST.proj.master * 100), 0, 100, 1, function (v, fin) { ST.proj.master = v / 100; if (ST.g) ST.g.master.gain.value = ST.proj.master; if (fin) stChanged(); }, function (v) { return v + "%"; }));
+    m.appendChild(sSlider("Volume", Math.round(ST.proj.master * 100), 0, 100, 1, function (v, fin) { ST.proj.master = v / 100; if (ST.g) ST.g.master.gain.value = ST.proj.master; if (fin) { stPush(); if (ST.g) stMasterSet(ST.g); } }, function (v) { return v + "%"; }));
     var mb = sEl("button", "stb sm wd", "Master FX"); mb.onclick = function () { sOpenFx("master"); }; m.appendChild(mb);
     row.appendChild(m); p.appendChild(row);
   }
@@ -974,6 +987,11 @@
     SU.roll = { t: t, scr: scr, cv: cv, gh: gh, R: R, sx: 0, sy: 0 };
     function size() {
       var dpr = window.devicePixelRatio || 1, w = scr.clientWidth, h = scr.clientHeight;
+      if (t.kind === "drums") {
+        var room = sQ("#st-panel").getBoundingClientRect().bottom - scr.getBoundingClientRect().top - 12;
+        h = Math.max(SR_TOP + rows * 18 + 10, Math.min(SR_TOP + rows * 30 + 10, Math.floor(room))); scr.style.height = h + "px"; h = scr.clientHeight;
+        R.h = Math.max(18, Math.floor((h - SR_TOP - 4) / rows));
+      }
       gh.style.width = (SR_KW + sBeats() * SU.rz + 80) + "px"; gh.style.height = (SR_TOP + rows * R.h + 10) + "px";
       cv.style.width = w + "px"; cv.style.height = h + "px"; cv.width = Math.floor(w * dpr); cv.height = Math.floor(h * dpr); sRollDraw();
     }
@@ -1043,17 +1061,17 @@
       var a = at(p); if (a.m > R.hi || a.m < R.lo) return;
       if (p.x < SR_KW) { stLive(t.kind === "drums" ? a.m : a.m, 0.8, true); drag = { k: "key", m: a.m }; return; }
       var n = hit(p);
+      var before = stSnap();
       if (n) {
-        stPush();
         if (!e.shiftKey && !SU.selNotes[n.id]) SU.selNotes = {}; SU.selNotes[n.id] = true;
         var ex = (n.t + n.d) * SU.rz - (p.x - SR_KW + SU.roll.sx);
         drag = ex >= 0 && ex < 8 ? { k: "resize", n: n } : { k: "move", n: n, off: a.beat - n.t, m0: n.m, starts: t.notes.filter(function (q) { return SU.selNotes[q.id]; }).map(function (q) { return [q, q.t, q.m]; }), b0: a.beat };
-        stPlayPreview(t, n); sRollDraw(); return;
+        drag.before = before; stPlayPreview(t, n); sRollDraw(); return;
       }
       stPush(); SU.selNotes = {};
       var bt = Math.max(0, Math.floor(a.beat / SU.snap) * SU.snap), nn = { id: stId(), m: a.m, t: bt, d: Math.min(SU.rl, 16), v: 0.8 };
       if (t.kind === "drums") nn.d = 0.25;
-      t.notes.push(nn); SU.selNotes[nn.id] = true; drag = { k: "resize", n: nn, fresh: true };
+      t.notes.push(nn); SU.selNotes[nn.id] = true; drag = { k: "resize", n: nn, fresh: true, before: before };
       var need = Math.ceil((bt + nn.d) / 4); if (need > ST.proj.bars) { ST.proj.bars = Math.min(128, need); sSize(); SU.roll.size(); }
       stPlayPreview(t, nn); sRollDraw(); sNeed();
     });
@@ -1069,8 +1087,10 @@
     cv.addEventListener("pointerup", function () {
       if (drag && drag.k === "key") stLive(drag.m, 0, false);
       if (drag && drag.k === "resize" && drag.fresh && drag.moved) SU.rl = drag.n.d;
+      if (drag && drag.before) stCommit(drag.before);
       drag = null; stChanged();
     });
+    cv.addEventListener("pointercancel", function () { if (drag && drag.k === "key") stLive(drag.m, 0, false); if (drag && drag.before) stCommit(drag.before); drag = null; });
     cv.addEventListener("dblclick", function (e) { var n = hit(pt(e)); if (n) { stPush(); t.notes.splice(t.notes.indexOf(n), 1); delete SU.selNotes[n.id]; sRollDraw(); sNeed(); } });
     cv.addEventListener("wheel", function (e) { if (e.ctrlKey) { e.preventDefault(); SU.rz = Math.max(20, Math.min(240, SU.rz * (e.deltaY < 0 ? 1.15 : 0.87))); SU.roll.size(); } }, { passive: false });
   }
