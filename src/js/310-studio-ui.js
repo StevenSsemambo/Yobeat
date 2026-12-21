@@ -86,7 +86,14 @@
     };
     q("#st-undo").onclick = stUndo; q("#st-redo").onclick = stRedo;
     q("#st-song").onchange = function (e) { ST.proj.name = e.target.value.trim() || "My song"; stChanged(); };
-    q("#st-bpm").onchange = function (e) { stPush(); ST.proj.bpm = Math.max(40, Math.min(220, Number(e.target.value) || 100)); e.target.value = ST.proj.bpm; stFxAll(); sNeed(); };
+    q("#st-bpm").onchange = function (e) {
+      var v = Math.max(40, Math.min(220, Number(e.target.value) || 100)), old = ST.proj.bpm; e.target.value = v;
+      if (v === old || ST.rec) { e.target.value = old; return; }
+      if (ST.playing) stStop(true);
+      var audio = ST.proj.tracks.some(function (t) { return t.clips.length; });
+      function apply() { stPush(); ST.proj.bpm = v; stRetime(old); SU.pa = null; stFxAll(); stChanged(); sSize(); sPanel(); sNeed(); }
+      if (audio) { sToast("Fitting your recordings to " + v + " BPM\u2026"); setTimeout(apply, 60); } else apply();
+    };
     q("#st-key").onchange = function (e) { ST.proj.key = Number(e.target.value); stChanged(); sNeed(); sPanel(); };
     q("#st-scale").onchange = function (e) { ST.proj.scale = e.target.value; stChanged(); sNeed(); sPanel(); };
     q("#st-loop").onclick = function () { ST.loop = !ST.loop; sFlags(); sNeed(); };
@@ -703,7 +710,7 @@
        if (!c2) { ST.undo.pop(); sToast("Move the playhead inside the recording first."); return; }
        SU.selClip = c2.id; sNeed(); sPanel();
      }],
-     ["Copy", function () { stPush(); var c2 = { id: stId(), buf: k.buf, start: k.start + k.dur / stSpb(), off: k.off, dur: k.dur, gain: k.gain }; t.clips.push(c2); SU.selClip = c2.id; sNeed(); sPanel(); }],
+     ["Copy", function () { stPush(); var c2 = { id: stId(), buf: k.buf, start: k.start + k.dur / stSpb(), off: k.off, dur: k.dur, gain: k.gain, orig: k.orig, st: k.st && Object.assign({}, k.st) }; t.clips.push(c2); SU.selClip = c2.id; sNeed(); sPanel(); }],
      ["Delete", function () { stPush(); t.clips.splice(t.clips.indexOf(k), 1); SU.selClip = null; sNeed(); sPanel(); }]
     ].forEach(function (x) { var b = sEl("button", "chip small", x[0]); b.onclick = x[1]; r2.appendChild(b); });
     tools.appendChild(r2);

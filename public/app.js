@@ -5474,7 +5474,7 @@ var GD_TOPICS = [
     if (!ST.proj) return Promise.resolve();
     ST.proj.saved = Date.now();
     var p = JSON.parse(JSON.stringify(ST.proj)), ids = {}, bufs = ST.abuf;
-    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { ids[c.buf] = 1; }); });
+    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { ids[id] = 1; }); }); });
     return stTx("projects", "readwrite", function (s) { return s.put(p); }).then(function () {
       return Promise.all(Object.keys(ids).map(function (k) {
         var b = bufs[k];
@@ -5505,7 +5505,7 @@ var GD_TOPICS = [
     stStop();
     ST.proj = p; ST.sel = p.tracks.length ? p.tracks[0].id : null; ST.pos = 0; ST.undo = []; ST.redo = []; ST.abuf = {};
     var need = [];
-    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { need.push(c.buf); }); });
+    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { if (need.indexOf(id) < 0) need.push(id); }); }); });
     return Promise.all(need.map(function (k) {
       return stTx("audio", "readonly", function (s) { return s.get(p.id + ":" + k); }).then(function (d) {
         if (!d) return;
@@ -5822,7 +5822,7 @@ var GD_TOPICS = [
   function stSplitClip(tr, c, beat) {
     var at = (beat - c.start) * stSpb();
     if (at <= 0.003 || at >= c.dur - 0.003) return null;
-    var c2 = { id: stId(), buf: c.buf, start: beat, off: c.off + at, dur: c.dur - at, gain: c.gain, mute: c.mute, fi: 0, fo: c.fo || 0, orig: c.orig };
+    var c2 = { id: stId(), buf: c.buf, start: beat, off: c.off + at, dur: c.dur - at, gain: c.gain, mute: c.mute, fi: 0, fo: c.fo || 0, orig: c.orig, st: c.st && Object.assign({}, c.st) };
     c.dur = at; c.fo = 0; tr.clips.push(c2); return c2;
   }
   function stClipEnd(c) { return c.start + c.dur / stSpb(); }
@@ -6384,7 +6384,7 @@ var GD_TOPICS = [
     });
   }
   function stReplaceBuf(clip, nb) {
-    var old = ST.abuf[clip.buf], id = stId(); ST.abuf[id] = nb; clip.buf = id;
+    var old = ST.abuf[clip.buf], id = stId(); ST.abuf[id] = nb; clip.buf = id; delete clip.st;
     if (!old || old.length !== nb.length) { clip.off = 0; clip.dur = nb.duration; }
   }
 
@@ -6667,7 +6667,7 @@ function stUnzip(buf) {
 }
 function stProjectBlob() {
   var files = [], enc = new TextEncoder(), meta = {}, used = {};
-  ST.proj.tracks.forEach(function (t) { t.clips.forEach(function (c) { used[c.buf] = 1; if (c.orig) used[c.orig] = 1; }); });
+  ST.proj.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { used[id] = 1; }); }); });
   Object.keys(used).forEach(function (id) {
     var b = ST.abuf[id]; if (!b) return;
     var ch = b.numberOfChannels, n = b.length, pcm = new Int16Array(n * ch);
@@ -6725,6 +6725,52 @@ function stEncodeMp3(buf, kbps, progress) {
     });
   });
 }
+
+/* ==== 307-studio-stretch.js ==== */
+  /* ---------- time-stretch: recordings follow the tempo without changing pitch ----------
+     Each clip remembers its untouched audio (st.buf) and the tempo it belongs to (st.bpm),
+     so repeated tempo changes always start from the original and never pile up damage. */
+  function stStretch(buf, k) { /* k = new length / old length (overlap-add with waveform alignment) */
+    var N = 2048, H = 1024, S = 512, len = buf.length, out = Math.max(1, Math.round(len * k)), ch = buf.numberOfChannels;
+    var nb = ctx.createBuffer(ch, out, buf.sampleRate), src = [], dst = [], win = new Float32Array(N), prev = 0;
+    for (var c = 0; c < ch; c++) { src.push(buf.getChannelData(c)); dst.push(nb.getChannelData(c)); }
+    for (var i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+    var m = src[0];
+    for (var o = 0; o < out; o += H) {
+      var pos = Math.round(o / k);
+      if (o) { /* pick the nearby grain that best continues the last one */
+        var want = prev + H, best = -Infinity, at = pos;
+        for (var p = Math.max(0, pos - S); p <= pos + S && p < len; p += 2) {
+          var x = 0, e = 1e-9;
+          for (var j = 0; j < H; j += 4) { var a = m[p + j] || 0; x += a * (m[want + j] || 0); e += a * a; }
+          var score = x / Math.sqrt(e); if (score > best) { best = score; at = p; }
+        }
+        pos = at;
+      }
+      for (var c2 = 0; c2 < ch; c2++) for (var n = 0; n < N && o + n < out; n++) dst[c2][o + n] += (src[c2][pos + n] || 0) * (!o && n < H ? 1 : win[n]);
+      prev = pos;
+    }
+    return nb;
+  }
+  function stStretched(id, k) {
+    if (!id || Math.abs(k - 1) < 0.001) return id;
+    var key = id + "@" + k.toFixed(4);
+    if (!ST.abuf[key] && ST.abuf[id]) ST.abuf[key] = stStretch(ST.abuf[id], k);
+    return ST.abuf[key] ? key : id;
+  }
+  /* call after ST.proj.bpm has changed from oldBpm */
+  function stRetime(oldBpm) {
+    ST.proj.tracks.forEach(function (t) {
+      t.clips.forEach(function (c) {
+        var s = c.st || { buf: c.buf, orig: c.orig, bpm: oldBpm, k: 1 }, k = s.bpm / ST.proj.bpm, r = k / s.k;
+        if (!ST.abuf[s.buf]) return;
+        c.buf = stStretched(s.buf, k); if (s.orig) c.orig = stStretched(s.orig, k);
+        c.off *= r; c.dur *= r; c.fi = (c.fi || 0) * r; c.fo = (c.fo || 0) * r;
+        c.st = { buf: s.buf, orig: s.orig, bpm: s.bpm, k: k };
+      });
+    });
+  }
+  function stClipBufs(c) { return [c.buf, c.orig, c.st && c.st.buf, c.st && c.st.orig].filter(Boolean); }
 
 /* ==== 308-studio-blocks.js ==== */
   /* ---------- music blocks: movable sections on instrument tracks ----------
@@ -6973,7 +7019,14 @@ function stEncodeMp3(buf, kbps, progress) {
     };
     q("#st-undo").onclick = stUndo; q("#st-redo").onclick = stRedo;
     q("#st-song").onchange = function (e) { ST.proj.name = e.target.value.trim() || "My song"; stChanged(); };
-    q("#st-bpm").onchange = function (e) { stPush(); ST.proj.bpm = Math.max(40, Math.min(220, Number(e.target.value) || 100)); e.target.value = ST.proj.bpm; stFxAll(); sNeed(); };
+    q("#st-bpm").onchange = function (e) {
+      var v = Math.max(40, Math.min(220, Number(e.target.value) || 100)), old = ST.proj.bpm; e.target.value = v;
+      if (v === old || ST.rec) { e.target.value = old; return; }
+      if (ST.playing) stStop(true);
+      var audio = ST.proj.tracks.some(function (t) { return t.clips.length; });
+      function apply() { stPush(); ST.proj.bpm = v; stRetime(old); SU.pa = null; stFxAll(); stChanged(); sSize(); sPanel(); sNeed(); }
+      if (audio) { sToast("Fitting your recordings to " + v + " BPM\u2026"); setTimeout(apply, 60); } else apply();
+    };
     q("#st-key").onchange = function (e) { ST.proj.key = Number(e.target.value); stChanged(); sNeed(); sPanel(); };
     q("#st-scale").onchange = function (e) { ST.proj.scale = e.target.value; stChanged(); sNeed(); sPanel(); };
     q("#st-loop").onclick = function () { ST.loop = !ST.loop; sFlags(); sNeed(); };
@@ -7590,7 +7643,7 @@ function stEncodeMp3(buf, kbps, progress) {
        if (!c2) { ST.undo.pop(); sToast("Move the playhead inside the recording first."); return; }
        SU.selClip = c2.id; sNeed(); sPanel();
      }],
-     ["Copy", function () { stPush(); var c2 = { id: stId(), buf: k.buf, start: k.start + k.dur / stSpb(), off: k.off, dur: k.dur, gain: k.gain }; t.clips.push(c2); SU.selClip = c2.id; sNeed(); sPanel(); }],
+     ["Copy", function () { stPush(); var c2 = { id: stId(), buf: k.buf, start: k.start + k.dur / stSpb(), off: k.off, dur: k.dur, gain: k.gain, orig: k.orig, st: k.st && Object.assign({}, k.st) }; t.clips.push(c2); SU.selClip = c2.id; sNeed(); sPanel(); }],
      ["Delete", function () { stPush(); t.clips.splice(t.clips.indexOf(k), 1); SU.selClip = null; sNeed(); sPanel(); }]
     ].forEach(function (x) { var b = sEl("button", "chip small", x[0]); b.onclick = x[1]; r2.appendChild(b); });
     tools.appendChild(r2);

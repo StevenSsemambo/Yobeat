@@ -69,7 +69,7 @@
     if (!ST.proj) return Promise.resolve();
     ST.proj.saved = Date.now();
     var p = JSON.parse(JSON.stringify(ST.proj)), ids = {}, bufs = ST.abuf;
-    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { ids[c.buf] = 1; }); });
+    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { ids[id] = 1; }); }); });
     return stTx("projects", "readwrite", function (s) { return s.put(p); }).then(function () {
       return Promise.all(Object.keys(ids).map(function (k) {
         var b = bufs[k];
@@ -100,7 +100,7 @@
     stStop();
     ST.proj = p; ST.sel = p.tracks.length ? p.tracks[0].id : null; ST.pos = 0; ST.undo = []; ST.redo = []; ST.abuf = {};
     var need = [];
-    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { need.push(c.buf); }); });
+    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { if (need.indexOf(id) < 0) need.push(id); }); }); });
     return Promise.all(need.map(function (k) {
       return stTx("audio", "readonly", function (s) { return s.get(p.id + ":" + k); }).then(function (d) {
         if (!d) return;
@@ -417,7 +417,7 @@
   function stSplitClip(tr, c, beat) {
     var at = (beat - c.start) * stSpb();
     if (at <= 0.003 || at >= c.dur - 0.003) return null;
-    var c2 = { id: stId(), buf: c.buf, start: beat, off: c.off + at, dur: c.dur - at, gain: c.gain, mute: c.mute, fi: 0, fo: c.fo || 0, orig: c.orig };
+    var c2 = { id: stId(), buf: c.buf, start: beat, off: c.off + at, dur: c.dur - at, gain: c.gain, mute: c.mute, fi: 0, fo: c.fo || 0, orig: c.orig, st: c.st && Object.assign({}, c.st) };
     c.dur = at; c.fo = 0; tr.clips.push(c2); return c2;
   }
   function stClipEnd(c) { return c.start + c.dur / stSpb(); }
@@ -979,7 +979,7 @@
     });
   }
   function stReplaceBuf(clip, nb) {
-    var old = ST.abuf[clip.buf], id = stId(); ST.abuf[id] = nb; clip.buf = id;
+    var old = ST.abuf[clip.buf], id = stId(); ST.abuf[id] = nb; clip.buf = id; delete clip.st;
     if (!old || old.length !== nb.length) { clip.off = 0; clip.dur = nb.duration; }
   }
 

@@ -135,6 +135,33 @@ try:
         check("no holes when the screen freezes", bool(take) and take["gap"] < 0.005)
         check("no page errors while recording", not errors)
 
+        pg, errors = studio(1366, 768)
+        import math, struct, wave, tempfile
+        tone = os.path.join(tempfile.gettempdir(), "tone.wav")
+        with wave.open(tone, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(44100)
+            w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(2 * math.pi * 440 * i / 44100))) for i in range(44100 * 4)))
+        pg.click(".st-add")
+        with pg.expect_file_chooser() as fc: pg.click("#st-menu >> text=Import an audio file")
+        fc.value.set_files(tone); pg.wait_for_timeout(2500)
+        def clip():
+            pg.wait_for_timeout(4000)
+            return pg.evaluate("""() => new Promise(ok => { indexedDB.open('yobeat-studio').onsuccess = e => { const db = e.target.result;
+              db.transaction('projects').objectStore('projects').getAll().onsuccess = r => {
+                const p = r.target.result.sort((a, b) => b.saved - a.saved)[0], c = p.tracks.flatMap(t => t.clips)[0];
+                db.transaction('audio').objectStore('audio').get(p.id + ':' + c.buf).onsuccess = a => {
+                  const d = a.target.result.ch[0], sr = a.target.result.sr; let n = 0;
+                  for (let i = 1; i < d.length; i++) if (d[i - 1] < 0 && d[i] >= 0) n++;
+                  ok({ dur: c.dur, hz: n / (d.length / sr), buf: c.buf }); }; }; }; })""")
+        def tempo(v): pg.fill("#st-bpm", str(v)); pg.locator("#st-bpm").blur()
+        first = clip(); tempo(80); slow = clip(); print(end="")
+        print("     stretch:", first["dur"], "->", slow["dur"], "pitch", round(slow["hz"], 1))
+        check("slower tempo lengthens the recording", abs(slow["dur"] - first["dur"] * 1.25) < 0.02)
+        check("pitch stays the same", abs(slow["hz"] - 440) < 4)
+        tempo(100); check("original audio returns at the old tempo", clip()["buf"] == first["buf"])
+        pg.click("#st-undo"); check("undo restores the stretched version", clip()["buf"] == slow["buf"])
+        check("no page errors when stretching", not errors)
+
         pg, errors = studio(390, 780, True)
         def on_screen(s):
             r = pg.locator(s).bounding_box()
