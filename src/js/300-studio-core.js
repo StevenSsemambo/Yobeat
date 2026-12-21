@@ -11,7 +11,9 @@
   var ST_COL = ["#E8502B", "#E69210", "#D83C86", "#12998F", "#3A74E0", "#7C52DC", "#2A9A58", "#B8602C"];
   var ST_KINDS = {
     audio: { n: "Audio", inst: null }, piano: { n: "Grand piano", inst: "piano" }, guitar: { n: "Guitar", inst: "guitar" },
-    keys: { n: "E-piano", inst: "keys" }, bass: { n: "Bass", inst: null }, drums: { n: "Drums", inst: null }
+    keys: { n: "E-piano", inst: "keys" }, bass: { n: "Bass", inst: null }, drums: { n: "Drums", inst: null },
+    pad: { n: "Strings pad", inst: null, syn: "pad" }, lead: { n: "Synth lead", inst: null, syn: "lead" }, organ: { n: "Organ", inst: null, syn: "organ" },
+    pluck: { n: "Marimba pluck", inst: null, syn: "pluck" }, sub: { n: "808 sub bass", inst: null, syn: "sub" }
   };
   var ST_DRUM = ["Kick", "Snare", "Closed hat", "Open hat", "Tom", "Crash", "Clap", "Shaker"];
   var ST_SCALES = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10], pent: [0, 2, 4, 7, 9], blues: [0, 3, 5, 6, 7, 10], chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] };
@@ -371,6 +373,7 @@
     g.gain.value = n.v == null ? 0.8 : n.v; g.connect(ch.in); cur = g;
     if (tr.kind === "drums") { if (n.m === 6 || n.m === 7) { stDrumHit(n.m, t, 1); } else stDrumHit(n.m, t, 1); }
     else if (tr.kind === "bass") stBass(n.m, t, len, 1);
+    else if (ST_KINDS[tr.kind].syn) stSynth(ST_KINDS[tr.kind].syn, n.m, t, len, 1);
     else (INSTR[ST_KINDS[tr.kind].inst] || INSTR.piano)(midiFreq(n.m), t, len);
   }
   /* a clip plays with short fades at both ends (no clicks), longer ones you set, and takes can be muted */
@@ -933,8 +936,8 @@
     var o2 = 44; for (var i2 = 0; i2 < n; i2++) for (var c2 = 0; c2 < ch; c2++) { var s = Math.max(-1, Math.min(1, data[c2][i2])); v.setInt16(o2, s < 0 ? s * 0x8000 : s * 0x7fff, true); o2 += 2; }
     return new Blob([ab], { type: "audio/wav" });
   }
-  function stRender() {
-    stEnsure();
+  function stRender(opts) {
+    stEnsure(); opts = opts || {};
     var p = ST.proj, spb = stSpb(), lastBeat = 0;
     p.tracks.forEach(function (t) {
       t.notes.forEach(function (n) { lastBeat = Math.max(lastBeat, n.t + n.d); });
@@ -949,7 +952,7 @@
       stBuses().forEach(function (b) { chans[b.id] = stBuildChan(off, g, b, chans); });
       p.tracks.forEach(function (t) { chans[t.id] = stBuildChan(off, g, t, chans); });
       p.tracks.forEach(function (t) {
-        var ch = chans[t.id];
+        var ch = chans[t.id]; if (opts.only && opts.only !== t.id) return;
         t.notes.forEach(function (n) { stPlayNote(t, n, n.t * spb, ch); });
         t.clips.forEach(function (c) { stPlayClip(c, c.start * spb, 0, ch); });
         stAutoFull(t, ch, spb);

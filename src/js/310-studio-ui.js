@@ -61,11 +61,11 @@
       "<button class=\"stb\" id=\"st-metro\" aria-pressed=\"true\">Click</button>" +
       "<button class=\"stb\" id=\"st-count\" aria-pressed=\"true\">Count-in</button>" +
       "<canvas id=\"st-meter\" width=\"60\" height=\"28\" aria-label=\"Output level\"></canvas>" +
-      "<button class=\"stb\" id=\"st-export\">Export</button>" +
+      "<button class=\"stb\" id=\"st-export\">Export</button><button class=\"stb\" id=\"st-help\" aria-label=\"How the Studio works\">?</button>" +
       "</div>" +
       "<div class=\"st-main\"><div class=\"st-heads\" id=\"st-heads\"><div class=\"st-hin\" id=\"st-hin\"></div></div>" +
       "<div class=\"st-scroll\" id=\"st-scroll\"><div class=\"st-ghost\" id=\"st-ghost\"></div><canvas id=\"st-cv\"></canvas></div></div>" +
-      "<div class=\"st-tabs\" role=\"tablist\"><button data-tab=\"edit\">Edit</button><button data-tab=\"mixer\">Mixer</button><button data-tab=\"fx\">Effects</button><button data-tab=\"keys\">Keyboard</button><button data-tab=\"rec\">Record</button><button data-tab=\"auto\">Automate</button><button data-tab=\"pitch\">Voice</button><span class=\"st-sp\"></span><label class=\"st-f\">Zoom<input id=\"st-zoom\" type=\"range\" min=\"16\" max=\"140\" value=\"48\"></label></div>" +
+      "<div class=\"st-tabs\" role=\"tablist\"><button data-tab=\"edit\">Edit</button><button data-tab=\"mixer\">Mixer</button><button data-tab=\"fx\">Effects</button><button data-tab=\"keys\">Keyboard</button><button data-tab=\"rec\">Record</button><button data-tab=\"chords\">Chords</button><button data-tab=\"loops\">Loops</button><button data-tab=\"auto\">Automate</button><button data-tab=\"pitch\">Voice</button><span class=\"st-sp\"></span><button class=\"stb sm\" id=\"st-fold\" aria-expanded=\"true\">Hide panel</button><label class=\"st-f\">Zoom<input id=\"st-zoom\" type=\"range\" min=\"16\" max=\"140\" value=\"48\"></label></div>" +
       "<div class=\"st-panel\" id=\"st-panel\"></div>" +
       "<div class=\"st-toast\" role=\"status\"></div><div class=\"st-modal\" id=\"st-modal\" hidden></div>";
     document.body.appendChild(e); SU.el = e;
@@ -103,7 +103,9 @@
     q("#st-proj").onclick = sProjects;
     q("#st-export").onclick = sExportMenu;
     q("#st-zoom").oninput = function (e) { ST.zoom = Number(e.target.value); sSize(); sNeed(); };
-    SU.el.querySelectorAll(".st-tabs [data-tab]").forEach(function (b) { b.onclick = function () { SU.tab = b.getAttribute("data-tab"); sPanel(); }; });
+    SU.el.querySelectorAll(".st-tabs [data-tab]").forEach(function (b) { b.onclick = function () { SU.tab = b.getAttribute("data-tab"); if (SU.el.classList.contains("fold")) sFold(false); sPanel(); }; });
+    q("#st-fold").onclick = function () { sFold(!SU.el.classList.contains("fold")); };
+    q("#st-help").onclick = function () { sTour(); };
     var sc = q("#st-scroll");
     sc.addEventListener("scroll", function () { SU.scrollX = sc.scrollLeft; SU.scrollY = sc.scrollTop; q("#st-hin").style.transform = "translateY(" + (-sc.scrollTop) + "px)"; sNeed(); });
     sTimelinePointer(q("#st-cv"));
@@ -116,6 +118,27 @@
       else if (w === "transport") { sFlags(); sNeed(); }
       else if (w === "saved") { q("#st-proj").textContent = "Songs"; }
       else if (w.indexOf("live:") === 0) sLiveKey(w);
+    });
+  }
+  function sFold(on) {
+    SU.el.classList.toggle("fold", on); var b = sQ("#st-fold"); b.textContent = on ? "Show panel" : "Hide panel"; b.setAttribute("aria-expanded", on ? "false" : "true"); setTimeout(function () { sSize(); sNeed(); }, 0);
+  }
+  /* first-time tour: a few short cards, shown once, always reachable from the ? button */
+  var ST_TOUR = [
+    ["Welcome to the Studio", "This is a small music studio inside YoBeat. Every instrument, track and effect is here to play with, and nothing you do changes your lessons."],
+    ["Tracks and the timeline", "Each row is a track. Tap a track name to select it, drag along the ruler to move the playhead, and use the + button to add a piano, guitar, drums, bass, a synth or an audio track."],
+    ["Make music fast", "Open Chords and pick a progression, then press a style to play it on the selected track. Open Loops for ready drum grooves, riffs and sound effects. Everything is original, so it is safe to publish."],
+    ["Play and record", "Press the round button to record. Play the on-screen keys or your computer keyboard, or arm an audio track and sing. A count-in and a click keep you on the beat."],
+    ["Mix and polish", "Mixer sets levels and pan, Effects adds reverb, echo and EQ, Automate draws changes over time, and Voice tunes and harmonises singing."],
+    ["Save and share", "Your songs save by themselves on this device. Export gives you a WAV, MP3, separate stems, a MIDI file, or a backup file you can open again later. Press ? whenever you want this tour again."]
+  ];
+  function sTour(i) {
+    i = i || 0; var s = ST_TOUR[i], last = i === ST_TOUR.length - 1;
+    sModal("<div class=\"st-mh\"><h3></h3><button class=\"stb\" id=\"sm-x\" aria-label=\"Close\">&#10005;</button></div><p class=\"st-hint\" id=\"sm-t\"></p><div class=\"row\"><span class=\"st-hint\">" + (i + 1) + " of " + ST_TOUR.length + "</span><span class=\"st-sp\"></span><button class=\"chip\" id=\"sm-b\">Back</button><button class=\"cta\" id=\"sm-n\"></button></div>", function (c) {
+      c.querySelector("h3").textContent = s[0]; c.querySelector("#sm-t").textContent = s[1]; c.querySelector("#sm-n").textContent = last ? "Start making music" : "Next";
+      function done() { try { localStorage.setItem("yobeat-studio-tour", "1"); } catch (e) {} sQ("#st-modal").hidden = true; }
+      c.querySelector("#sm-x").onclick = done; c.querySelector("#sm-b").hidden = i === 0;
+      c.querySelector("#sm-b").onclick = function () { sTour(i - 1); }; c.querySelector("#sm-n").onclick = function () { if (last) done(); else sTour(i + 1); };
     });
   }
   function sFlags() {
@@ -135,7 +158,7 @@
     if (!SU.el) buildStudio();
     SU.open = true; SU.el.hidden = false; document.body.classList.add("stage-open");
     stMidiInit();
-    var go = function () { sHeads(); sSize(); sPanel(); sFlags(); sFields(); SU.need = true; sLoop(); };
+    var go = function () { sHeads(); sSize(); sPanel(); sFlags(); sFields(); SU.need = true; sLoop(); var seen = false; try { seen = localStorage.getItem("yobeat-studio-tour"); } catch (e) {} if (!seen) sTour(0); };
     if (ST.proj) { go(); return; }
     var last = null; try { last = localStorage.getItem("yobeat-studio-last"); } catch (e) {}
     stList().catch(function () { return []; }).then(function (all) {
@@ -200,6 +223,7 @@
     sMenu(ev.target, [
       ["Audio (voice or recording)", function () { sAddTrack("audio"); }], ["Grand piano", function () { sAddTrack("piano"); }], ["Guitar", function () { sAddTrack("guitar"); }],
       ["E-piano", function () { sAddTrack("keys"); }], ["Bass", function () { sAddTrack("bass"); }], ["Drums", function () { sAddTrack("drums"); }],
+      ["Strings pad", function () { sAddTrack("pad"); }], ["Synth lead", function () { sAddTrack("lead"); }], ["Organ", function () { sAddTrack("organ"); }], ["Marimba pluck", function () { sAddTrack("pluck"); }], ["808 sub bass", function () { sAddTrack("sub"); }],
       ["Import an audio file...", sImport]
     ]);
   }
@@ -373,7 +397,7 @@
         }
         SU.selClip = null; sPanel(); sNeed(); return;
       }
-      SU.selClip = null; SU.tab = SU.tab === "mixer" || SU.tab === "fx" || SU.tab === "keys" || SU.tab === "rec" || SU.tab === "auto" || SU.tab === "pitch" ? SU.tab : "edit"; sPanel(); sNeed();
+      SU.selClip = null; SU.tab = SU.tab === "mixer" || SU.tab === "fx" || SU.tab === "keys" || SU.tab === "rec" || SU.tab === "auto" || SU.tab === "pitch" || SU.tab === "chords" || SU.tab === "loops" ? SU.tab : "edit"; sPanel(); sNeed();
       drag = { k: "seek2", x: p.x }; 
     });
     cv.addEventListener("pointermove", function (e) {
@@ -453,6 +477,8 @@
     else if (SU.tab === "rec") sRecord(p, t);
     else if (SU.tab === "auto") sAuto(p, t);
     else if (SU.tab === "pitch") sPitch(p, t);
+    else if (SU.tab === "chords") sChords(p, t);
+    else if (SU.tab === "loops") sLoops(p, t);
     else if (!t) p.appendChild(sEl("p", "st-hint", "Add a track to start."));
     else if (t.kind === "audio") sClipTools(p, t);
     else sRoll(p, t);
@@ -1137,8 +1163,126 @@
     });
   }
   function sOpenFresh() { ST.proj = sTemplate("pop"); ST.sel = ST.proj.tracks[0].id; stEnsure(); stRebuild(); stChanged(); sHeads(); sSize(); sPanel(); sNeed(); }
+
+  /* ---------- chords: a chord lane, suggestions, pattern generator, arpeggiator, feel ---------- */
+  function sChords(p, t) {
+    var P = ST.proj, box = sEl("div", "st-clip"), list = stChords().slice().sort(function (a, b) { return a.t - b.t; });
+    var pr = sEl("div", "st-tools"); pr.appendChild(sEl("h4", "", "Chord track"));
+    pr.appendChild(sEl("p", "st-hint", "Chords for the whole song in " + ST_NOTE[P.key] + " " + P.scale + ". Pick a ready-made progression, or build your own one chord at a time and let the suggestions guide you."));
+    var r1 = sEl("div", "row"), ps = sEl("select"), sev = sEl("label", "st-f", "Richer chords"), sc = sEl("input"); sc.type = "checkbox"; sev.appendChild(sc);
+    var o0 = sEl("option", "", "Choose a progression..."); o0.value = ""; ps.appendChild(o0);
+    Object.keys(ST_PROGS).forEach(function (k) { var o = sEl("option", "", k); o.value = k; ps.appendChild(o); });
+    var two = sEl("label", "st-f", "Two chords per bar"), tc = sEl("input"); tc.type = "checkbox"; two.appendChild(tc);
+    ps.onchange = function () { if (!ps.value) return; stPush(); stSetProgression(ST_PROGS[ps.value], tc.checked ? 2 : 1, sc.checked); stChanged(); sPanel(); sNeed(); };
+    r1.appendChild(ps); r1.appendChild(sev); r1.appendChild(two); pr.appendChild(r1);
+    var strip = sEl("div", "st-chords");
+    if (!list.length) strip.appendChild(sEl("p", "st-hint", "No chords yet."));
+    list.forEach(function (c, i) {
+      var b = sEl("button", "chip", "Bar " + (Math.floor(c.t / 4) + 1) + (c.t % 4 ? "." + (c.t % 4 + 1) : "") + "  " + stChordName(c)); b.title = "Tap to hear it. Tap twice to remove.";
+      b.onclick = function () { if (b.dataset.sure) { stPush(); stChords().splice(stChords().indexOf(c), 1); stChanged(); sPanel(); return; } b.dataset.sure = 1; setTimeout(function () { delete b.dataset.sure; }, 900); stEnsure(); initAudio(); var tt = ctx.currentTime + 0.02, tr = stTrack(ST.sel); if (tr && !ST.chans[tr.id]) stRebuild(); stVoicing(c.root, c.q, 55).forEach(function (m) { if (tr && tr.kind !== "audio" && tr.kind !== "drums") stPlayNote(tr, { m: m, v: 0.7, d: 2 }, tt, ST.chans[tr.id] || { in: ST.g }); else INSTR.piano(midiFreq(m), tt, 1.2); }); };
+      strip.appendChild(b);
+    });
+    pr.appendChild(strip);
+    var last = list.length ? list[list.length - 1] : null, nextT = last ? last.t + 4 : 0;
+    pr.appendChild(sEl("h4", "", last ? "What usually comes after " + stChordName(last) : "Start with one of these"));
+    var sg = sEl("div", "row");
+    stSuggestNext(last, P.key, P.scale).forEach(function (c) {
+      var b = sEl("button", "chip", c.roman + "  " + stChordName(c)); b.onclick = function () { if (nextT >= P.bars * 4) { P.bars = Math.min(128, P.bars + 1); sSize(); } stPush(); stChords().push({ t: nextT, root: c.root, q: c.q }); stChanged(); sPanel(); sNeed(); }; sg.appendChild(b);
+    });
+    pr.appendChild(sg);
+    var r3 = sEl("div", "row"), clr = sEl("button", "chip small", "Clear chords"); clr.onclick = function () { stPush(); stChords().length = 0; stChanged(); sPanel(); }; r3.appendChild(clr); pr.appendChild(r3);
+    box.appendChild(pr);
+    var g = sEl("div", "st-tools"); g.appendChild(sEl("h4", "", "Play the chords on the selected track"));
+    if (!t || t.kind === "audio" || t.kind === "drums") g.appendChild(sEl("p", "st-hint", "Select a piano, guitar, bass or synth track first."));
+    else {
+      var bass = stIsBassKind(t.kind), styles = bass ? ST_BSTYLES : ST_CSTYLES;
+      g.appendChild(sEl("p", "st-hint", "Fills " + t.name + " with notes that follow your chords. It replaces what is on that track, and Undo brings it back."));
+      var gr = sEl("div", "row");
+      styles.forEach(function (x) { var b = sEl("button", "chip", x[1]); b.onclick = function () { if (!stChords().length) { sToast("Add some chords first."); return; } stPush(); var n = stGenerate(t, x[0]); stChanged(); sNeed(); sToast("Added " + n + " notes to " + t.name); }; gr.appendChild(b); });
+      g.appendChild(gr);
+      var ar = sEl("div", "st-tools"); ar.appendChild(sEl("h4", "", "Arpeggiator"));
+      ar.appendChild(sEl("p", "st-hint", "Turns every chord on this track into a run of single notes."));
+      var o = SU.arp || (SU.arp = { rate: 0.5, pat: "up", oct: 1, gate: 0.9 }), r4 = sEl("div", "row");
+      var rs = sEl("select"); [[1, "Quarter notes"], [0.5, "Eighths"], [0.25, "Sixteenths"], [1 / 3, "Triplets"]].forEach(function (x) { var op = sEl("option", "", x[1]); op.value = x[0]; rs.appendChild(op); }); rs.value = String(o.rate); rs.onchange = function () { o.rate = Number(rs.value); };
+      var pt = sEl("select"); [["up", "Up"], ["down", "Down"], ["updown", "Up and down"], ["random", "Random"]].forEach(function (x) { var op = sEl("option", "", x[1]); op.value = x[0]; pt.appendChild(op); }); pt.value = o.pat; pt.onchange = function () { o.pat = pt.value; };
+      var oc = sEl("select"); [[1, "1 octave"], [2, "2 octaves"], [3, "3 octaves"]].forEach(function (x) { var op = sEl("option", "", x[1]); op.value = x[0]; oc.appendChild(op); }); oc.value = o.oct; oc.onchange = function () { o.oct = Number(oc.value); };
+      r4.appendChild(rs); r4.appendChild(pt); r4.appendChild(oc);
+      var go = sEl("button", "cta", "Arpeggiate"); go.onclick = function () { stPush(); var n = stArpeggiate(t, o); stChanged(); sNeed(); sToast(n ? "Arpeggiated " + n + " chords" : "No chords found on this track. Play or generate chords first."); };
+      r4.appendChild(go); ar.appendChild(r4); g.appendChild(ar);
+    }
+    box.appendChild(g);
+    var f = sEl("div", "st-tools"); f.appendChild(sEl("h4", "", "Feel"));
+    if (!t || t.kind === "audio") f.appendChild(sEl("p", "st-hint", "Select a track with notes."));
+    else {
+      f.appendChild(sEl("p", "st-hint", "Swing makes the off-beat eighths lazy and bouncy. Humanize adds the small timing and loudness slips of a real player."));
+      var sw = 0.5, hu = 0.5;
+      f.appendChild(sSlider("Swing", 50, 0, 100, 1, function (v) { sw = v / 100; }, function (v) { return v + "%"; }));
+      var b1 = sEl("button", "chip", "Apply swing"); b1.onclick = function () { stPush(); var n = stSwing(t, sw); stChanged(); sNeed(); sToast(n + " notes swung"); };
+      f.appendChild(b1);
+      f.appendChild(sSlider("Humanize", 50, 0, 100, 1, function (v) { hu = v / 100; }, function (v) { return v + "%"; }));
+      var b2 = sEl("button", "chip", "Apply humanize"); b2.onclick = function () { stPush(); stHumanize(t, hu); stChanged(); sNeed(); sToast("Humanized " + t.name); };
+      f.appendChild(b2);
+    }
+    box.appendChild(f); p.appendChild(box);
+  }
+
+  /* ---------- loops: drum grooves, riffs and sound effects dropped in at the playhead ---------- */
+  function sLoopStart() { return Math.floor(Math.round(ST.pos * 4) / 16) * 4; }
+  function sEnsureBars(end) { var need = Math.ceil(end / 4); if (need > ST.proj.bars) { ST.proj.bars = Math.min(128, need); sSize(); } }
+  function sLoops(p) {
+    var box = sEl("div", "st-clip"), P = ST.proj, bars = SU.loopBars || (SU.loopBars = 2);
+    var h = sEl("div", "st-tools"); h.appendChild(sEl("h4", "", "Where it goes"));
+    h.appendChild(sEl("p", "st-hint", "Loops land at the start of the bar the playhead is in, on a new track, so you can move, mute or delete them freely."));
+    var br = sEl("select"); [1, 2, 4, 8].forEach(function (n) { var o = sEl("option", "", n + (n === 1 ? " bar" : " bars")); o.value = n; br.appendChild(o); }); br.value = bars; br.onchange = function () { SU.loopBars = Number(br.value); };
+    var lb = sEl("label", "st-f", "Length of a drum loop"); lb.appendChild(br); h.appendChild(lb); box.appendChild(h);
+    var d = sEl("div", "st-tools"); d.appendChild(sEl("h4", "", "Drum grooves")); var dr = sEl("div", "row");
+    stDrumStyles().forEach(function (s) { var b = sEl("button", "chip", s.name || s.id); b.onclick = function () { var st0 = sLoopStart(), n = Math.max(1, Math.min(8, SU.loopBars)); stPush(); stEnsure(); var t = stNewTrack("drums"); t.name = (s.name || s.id) + " loop"; t.notes = stDrumLoop(s.id, n, st0); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + n * 4); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + t.name); }; dr.appendChild(b); });
+    d.appendChild(dr); box.appendChild(d);
+    var rf = sEl("div", "st-tools"); rf.appendChild(sEl("h4", "", "Melody riffs in " + ST_NOTE[P.key] + " " + P.scale));
+    rf.appendChild(sEl("p", "st-hint", "Original riffs written by scale degree, so they always fit your key. Try them on a lead, pluck or piano."));
+    var rr = sEl("div", "row");
+    ST_RIFFS.forEach(function (r, i) { var b = sEl("button", "chip", r.n); b.onclick = function () { var st0 = sLoopStart(); stPush(); stEnsure(); var k = SU.riffKind || "lead", t = stNewTrack(k); t.name = r.n; t.notes = stRiff(i, st0, P.key, P.scale); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + r.bars * 4); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + r.n); }; rr.appendChild(b); });
+    var ks = sEl("select"); [["lead", "on a synth lead"], ["pluck", "on a marimba"], ["piano", "on a piano"], ["guitar", "on a guitar"], ["organ", "on an organ"]].forEach(function (x) { var o = sEl("option", "", x[1]); o.value = x[0]; ks.appendChild(o); }); ks.value = SU.riffKind || "lead"; ks.onchange = function () { SU.riffKind = ks.value; };
+    rf.appendChild(ks); rf.appendChild(rr); box.appendChild(rf);
+    var fx = sEl("div", "st-tools"); fx.appendChild(sEl("h4", "", "Sound effects"));
+    fx.appendChild(sEl("p", "st-hint", "Made inside the app, no downloads and no copyright worries. Risers and snare rolls build into a drop; impacts mark it."));
+    var fr = sEl("div", "row"), lens = { riser: 8, downlifter: 4, impact: 4, snareroll: 4, vinyl: 16 };
+    ST_SFX.forEach(function (x) { var b = sEl("button", "chip", x[1]); b.onclick = function () { var st0 = sLoopStart(), beats = lens[x[0]]; stEnsure(); initAudio(); var buf = stSfxBuffer(x[0], beats), id = stId(); ST.abuf[id] = buf; stPush(); var t = stNewTrack("audio"); t.name = x[1].split(" (")[0]; t.clips.push({ id: stId(), buf: id, start: st0, off: 0, dur: buf.duration, gain: 1 }); ST.proj.tracks.push(t); ST.sel = t.id; sEnsureBars(st0 + beats); stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); stChanged(); sToast("Added " + t.name); }; fr.appendChild(b); });
+    fx.appendChild(fr); box.appendChild(fx); p.appendChild(box);
+  }
+
+  /* ---------- export: MP3, stems, song files ---------- */
+  function sSafeName() { return (ST.proj.name || "song").replace(/[^\w\- ]+/g, "") || "song"; }
+  function sExportMp3() {
+    stStop(); sToast("Rendering your song...");
+    stRender().then(function (b) { sToast("Making the MP3..."); return stEncodeMp3(b, 192, function (f) { if (f > 0.99) sToast("Finishing..."); }); })
+      .then(function (blob) { sDownload(blob, sSafeName() + ".mp3"); sToast("Saved " + sSafeName() + ".mp3"); })
+      .catch(function (e) { sToast(e && e.message ? e.message : "Could not make the MP3."); });
+  }
+  function sExportStems() {
+    stStop(); sToast("Rendering each track...");
+    stRenderStems(function (i, n, name) { sToast("Track " + i + " of " + n + ": " + name); }).then(function (all) {
+      var used = {};
+      return Promise.all(all.map(function (x, i) { var nm = (x.name || "track").replace(/[^\w\- ]+/g, "") || "track"; if (used[nm]) nm += " " + (i + 1); used[nm] = 1; return stEncodeWav(x.buf).arrayBuffer().then(function (ab) { return { name: nm + ".wav", data: new Uint8Array(ab) }; }); }));
+    }).then(function (files) { sDownload(stZip(files), sSafeName() + " stems.zip"); sToast("Saved " + files.length + " stems"); })
+      .catch(function () { sToast("Could not make the stems."); });
+  }
+  function sExportProject() {
+    stSave().then(function () { sDownload(stProjectBlob(), sSafeName() + ".yobeatstudio"); sToast("Saved a backup of " + ST.proj.name); }).catch(function () { sToast("Could not save the file."); });
+  }
+  function sImportProject() {
+    var inp = sEl("input"); inp.type = "file"; inp.accept = ".yobeatstudio,.zip";
+    inp.onchange = function () {
+      var f = inp.files[0]; if (!f) return;
+      f.arrayBuffer().then(function (ab) {
+        var r = stProjectFromBuffer(ab), proj = r.project; proj.id = stId(); stStop(); stEnsure();
+        return stSave().then(function () { ST.abuf = r.buffers; ST.proj = proj; ST.sel = proj.tracks.length ? proj.tracks[0].id : null; ST.undo = []; ST.redo = []; ST.pos = 0; stRebuild(); stChanged(); try { localStorage.setItem("yobeat-studio-last", proj.id); } catch (e) {} stEmit("load"); sToast("Opened " + proj.name); });
+      }).catch(function (e) { sToast(e && e.message ? e.message : "That file could not be opened."); });
+    };
+    inp.click();
+  }
   function sExportMenu(ev) {
-    sMenu(ev.target, [["Save as audio file (WAV)", sExportWav], ["Save notes as MIDI file", sExportMidi]]);
+    sMenu(ev.target, [["Save as audio file (WAV)", sExportWav], ["Save as MP3", sExportMp3], ["Save every track separately (stems)", sExportStems], ["Save notes as MIDI file", sExportMidi], ["Back up this song to a file", sExportProject], ["Open a song file...", sImportProject]]);
   }
   function sDownload(blob, name) {
     var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();

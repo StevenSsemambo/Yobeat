@@ -152,3 +152,12 @@ A separate app inside the app: Play tab > **Studio**. It opens full screen and d
 - The pitch engine now keeps grains phase-aligned, so shifted voices stay smooth.
 
 Limits: recording needs microphone permission; Bluetooth headphones add delay (use wired); auto-tune suits one clear voice and is a basic pitch corrector, not a commercial plugin.
+
+## Studio, stage 4: composing and sharing
+
+- **Chords tab**: a chord lane for the whole song, ready progressions, "what usually comes next" suggestions, and 8 chord and 7 bass pattern styles that write notes on the selected track. Arpeggiator (rate, direction, octaves), swing and humanize.
+- **Loops tab**: drum grooves built from the backing-beat styles, 6 original melody riffs that fit the song key, and generated sound effects (riser, downlifter, impact, snare roll, vinyl crackle). No copyrighted material.
+- **New sounds**: strings pad, synth lead, organ, marimba pluck, 808 sub bass (all synthesised, no downloads).
+- **Export**: WAV, MP3 (lamejs, LGPL, in `public/vendor/`, loaded only when needed and cached offline), stems zip, MIDI, and a `.yobeatstudio` backup file (a zip with project.json and PCM audio) that can be opened again.
+- **First-time tour** (the ? button replays it) and phone improvements (hide panel, bigger touch targets).
+- Tests: see the Studio test scripts; engine code is in `src/js/305-studio-compose.js`.

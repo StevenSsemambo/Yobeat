@@ -77,6 +77,7 @@
     b.appendChild(pgH("Credits"));
     b.appendChild(pgP("Piano sound: Salamander Grand Piano by Alexander Holm, licensed under Creative Commons Attribution 3.0 (creativecommons.org/licenses/by/3.0). The recordings were shortened and converted for use in this app."));
     b.appendChild(pgP("Guitar sound: classical guitar from the University of Iowa Electronic Music Studios Musical Instrument Samples, prepared as single notes by the Tonejs-Instruments project (Creative Commons Attribution 3.0). The recordings were shortened and converted for use in this app."));
+    b.appendChild(pgP("MP3 export in the Studio uses lamejs, a JavaScript port of the LAME encoder, licensed under the GNU Lesser General Public License 3.0 (github.com/zhuker/lamejs). It is loaded only when you save an MP3."));
     b.appendChild(pgP("Drum sounds for the backing beat: Pearl Master Studio drum kit by enoe, licensed under Creative Commons Attribution 3.0. The recordings were shortened and converted for use in this app."));
   } };
 

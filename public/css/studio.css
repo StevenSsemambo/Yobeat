@@ -134,3 +134,16 @@
 
 .st-pscroll { height: 230px; }
 .st-tools .st-fxg { margin-top: 6px; }
+
+.st-chords { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.st-chords .chip { white-space: pre; }
+.st.fold .st-panel { display: none; }
+.st-mc .st-sp { flex: 1; }
+@media (max-width: 640px) {
+  .st-top { overflow-x: auto; flex-wrap: nowrap; }
+  .st-top > * { flex: 0 0 auto; }
+  .st-tabs button { min-height: 38px; }
+  .st-panel .chip, .st-panel .stb { min-height: 38px; }
+  .st-panel select, .st-panel input[type=number] { min-height: 38px; }
+}
+@media (pointer: coarse) { .stb { min-height: 40px; min-width: 40px; } .st-panel .chip { min-height: 40px; } }
