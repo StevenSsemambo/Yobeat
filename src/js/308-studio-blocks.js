@@ -60,12 +60,10 @@
     if (ok) stCommit(before);
     sSize(); sPanel(); sNeed();
   }
-  function sBlockBar(p) {
-    if (!sBlockSel()) return;
-    var bar = sEl("div", "st-blockbar");
+  function sBlockBar() {
+    var bar = sQ(".st-blockbar"); bar.hidden = !sBlockSel(); bar.innerHTML = "";
     bar.appendChild(sEl("b", "", "Block"));
     [["Repeat", "copy"], ["Split at playhead", "split"], ["Delete block", "del"]].forEach(function (x) {
       var btn = sEl("button", "stb sm wd", x[0]); btn.setAttribute("data-blk", x[1]); btn.onclick = function () { sBlockDo(x[1]); }; bar.appendChild(btn);
     });
-    p.appendChild(bar);
   }

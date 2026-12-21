@@ -170,3 +170,24 @@
 .st-secbar > * { flex: 0 0 auto; }
 .st-secbtn { width: 100%; height: 100%; border: 0; background: transparent; color: var(--s-mut); font-family: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
 .st-secbtn[aria-pressed="true"] { background: var(--s-acc); color: #1c1507; }
+
+.st-nav { display: none; }
+.st-fader { display: flex; gap: 10px; justify-content: center; align-items: flex-start; }
+.st-strip .st-fader input { writing-mode: vertical-lr; direction: rtl; width: 30px; height: 110px; }
+.st-lvl { width: 8px; height: 110px; margin-top: 18px; border-radius: 4px; background: var(--s-bg); display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+.st-lvl i { display: block; height: 0; background: #4fd18b; }
+.st-find { width: 100%; min-height: 40px; padding: 0 12px; margin-bottom: 8px; border-radius: 10px; border: 1px solid var(--s-line); background: var(--s-bg); color: var(--s-ink); font: inherit; }
+.st-clip .chip[hidden] { display: none; }
+@media (max-width: 640px) {
+  .st-nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--s-p); border-top: 1px solid var(--s-line); flex: 0 0 auto; }
+  .st-nav button { min-height: 46px; border: 0; border-radius: 10px; background: transparent; color: var(--s-mut); font: inherit; font-weight: 800; }
+  .st-nav button[aria-current="page"] { background: var(--s-acc); color: #1c1507; }
+  .st #st-fold { display: none; }
+  .st .st-panel { flex: 1 1 0; height: auto; min-height: 0; }
+  .st[data-view="arrange"] .st-panel, .st[data-view="arrange"] .st-tabs [data-tab] { display: none; }
+  .st:not([data-view="arrange"]) .st-main, .st:not([data-view="arrange"]) .st-secbar, .st:not([data-view="arrange"]) .st-tabs label { display: none; }
+  .st[data-view="mix"] .st-blockbar, .st[data-view="sounds"] .st-blockbar { display: none; }
+  .st[data-view="edit"] .st-tabs [data-tab="mixer"], .st[data-view="edit"] .st-tabs [data-tab="fx"], .st[data-view="edit"] .st-tabs [data-tab="auto"], .st[data-view="edit"] .st-tabs [data-tab="loops"],
+  .st[data-view="mix"] .st-tabs [data-tab]:not([data-tab="mixer"]):not([data-tab="fx"]):not([data-tab="auto"]),
+  .st[data-view="sounds"] .st-tabs [data-tab]:not([data-tab="loops"]) { display: none; }
+}

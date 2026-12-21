@@ -38,6 +38,7 @@ function gdGate() {
 }
 /* on a phone the Studio keeps some controls behind its More button: open it the way a person would */
 async function gdReveal(sel) {
+  sGuideReveal(sel);
   if (typeof sel !== "string" || typeof SU === "undefined" || !SU.open || !SU.el || SU.el.classList.contains("more")) return;
   var raw = document.querySelector(sel.split("|")[0]), more = document.getElementById("st-more");
   if (!raw || !raw.closest || !raw.closest(".st-x") || !gdVisible(more)) return;
