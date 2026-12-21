@@ -162,3 +162,6 @@
   .st-panel .st-rbar:has(+ .st-rwrap) { flex-wrap: nowrap; overflow-x: auto; }
   .st-panel .st-rbar:has(+ .st-rwrap) > * { flex: 0 0 auto; }
 }
+.st-blockbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; overflow-x: auto; }
+.st-blockbar[hidden] { display: none; }
+.st-blockbar > * { flex: 0 0 auto; }

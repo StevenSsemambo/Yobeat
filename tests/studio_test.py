@@ -67,6 +67,28 @@ try:
         check("warning clears once saving works", pg.inner_text("#st-proj") == "Songs")
         check("no page errors on desktop", not errors)
 
+        pg, errors = studio(1366, 768)
+        box = pg.locator("#st-cv").bounding_box()
+        y = box["y"] + 26 + 70 + 12  # bass track
+        x = lambda beat: box["x"] + beat * 48 + 4
+        pg.mouse.click(x(2), y)
+        check("clicking a block selects it", pg.is_visible(".st-blockbar"))
+        pg.click("[data-blk=copy]"); pg.wait_for_timeout(1800)
+        def bass():
+            return pg.evaluate("""() => new Promise(ok => { indexedDB.open('yobeat-studio').onsuccess = e => {
+              e.target.result.transaction('projects').objectStore('projects').getAll().onsuccess = r => {
+                const t = r.target.result.sort((a, b) => b.saved - a.saved)[0].tracks[1];
+                ok([t.blocks.map(b => b.start).sort((a, b) => a - b), t.notes.length]); }; }; })""")
+        check("repeat adds a copy with its notes", bass() == [[0, 16, 32], 36])
+        pg.click("#st-undo"); pg.wait_for_timeout(1800)
+        check("undo removes the copy", bass() == [[0, 16], 24])
+        pg.mouse.move(x(17), y); pg.mouse.down(); pg.mouse.move(x(21), y, steps=4); pg.mouse.up(); pg.wait_for_timeout(1800)
+        check("dragging moves a block by a bar", bass() == [[0, 20], 24])
+        pg.keyboard.press("Delete"); pg.wait_for_timeout(1800)
+        check("delete removes block and notes", bass() == [[0], 12])
+        pg.screenshot(path="/tmp/blocks.png")
+        check("no page errors with blocks", not errors)
+
         pg, errors = studio(390, 780, True)
         def on_screen(s):
             r = pg.locator(s).bounding_box()
@@ -78,6 +100,22 @@ try:
         pg.click("#st-more")
         check("phone: More shows the other controls", all(on_screen(s) for s in ["#st-bpm", "#st-loop", "#st-metro", "#st-help"]))
         pg.screenshot(path="/tmp/phone-more.png")
+        pg.locator("#st-zoom").evaluate("e => { e.value = 16; e.dispatchEvent(new Event('input')); }")
+        box = pg.locator("#st-cv").bounding_box()
+        y = box["y"] + 26 + 70 + 30
+        pg.mouse.click(box["x"] + 30, y); pg.keyboard.press("Delete")   # empty the first four bars
+        x = box["x"] + 16 * 16 + 6                                      # second block
+        cdp = pg.context.new_cdp_session(pg)
+        def touch(kind, px=None):
+            cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [] if px is None else [{"x": px, "y": y}]})
+        touch("touchStart", x); touch("touchEnd"); pg.wait_for_timeout(400)
+        touch("touchStart", x)
+        for step in range(1, 9): touch("touchMove", x - step * 14); pg.wait_for_timeout(30)
+        touch("touchEnd"); pg.wait_for_timeout(1800)
+        starts = pg.evaluate("""() => new Promise(ok => { indexedDB.open('yobeat-studio').onsuccess = e => {
+          e.target.result.transaction('projects').objectStore('projects').getAll().onsuccess = r =>
+            ok(r.target.result[0].tracks[1].blocks.map(b => b.start).sort((a, b) => a - b)); }; })""")
+        check("phone: a finger drags the selected block", len(starts) == 1 and starts[0] < 16)
         check("no page errors on phone", not errors)
         b.close()
 finally:

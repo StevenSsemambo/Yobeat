@@ -241,7 +241,7 @@
   function sTrackMenu(t, anchor) {
     sMenu(anchor, [
       ["Duplicate track", function () { stPush(); var c = JSON.parse(JSON.stringify(t)); c.id = stId(); c.name = t.name + " copy"; c.arm = false; c.notes.forEach(function (n) { n.id = stId(); }); c.clips.forEach(function (k) { k.id = stId(); }); ST.proj.tracks.splice(ST.proj.tracks.indexOf(t) + 1, 0, c); stRebuild(); sHeads(); sSize(); sNeed(); }],
-      ["Clear track", function () { stPush(); t.notes = []; t.clips = []; sNeed(); sPanel(); }],
+      ["Clear track", function () { stPush(); t.notes = []; t.clips = []; t.blocks = []; sNeed(); sPanel(); }],
       ["Delete track", function () { stPush(); ST.proj.tracks.splice(ST.proj.tracks.indexOf(t), 1); if (ST.sel === t.id) ST.sel = ST.proj.tracks.length ? ST.proj.tracks[0].id : null; stRebuild(); sHeads(); sSize(); sNeed(); sPanel(); }]
     ]);
   }
@@ -318,7 +318,12 @@
           if (sel && !k.mute) { c.fillStyle = "#fff"; [[x0 + 13 + fiPx], [x0 + wd - 13 - foPx]].forEach(function (h) { c.beginPath(); c.arc(h[0], ly + 7, 4, 0, 6.3); c.fill(); }); }
           c.globalAlpha = 1;
         });
-      } else if (t.notes.length) {
+      } else {
+        stBlocks(t).forEach(function (bk) {
+          var bx = bk.start * z - sx, bw = bk.len * z, on = SU.selBlk === bk.id && ST.sel === t.id; if (bx + bw < 0 || bx > W) return;
+          c.fillStyle = t.color + (on ? "55" : "26"); c.fillRect(bx + 1, y + 3, bw - 2, lh - 6);
+          c.strokeStyle = on ? "#fff" : t.color; c.lineWidth = on ? 2 : 1; c.strokeRect(bx + 1.5, y + 3.5, bw - 3, lh - 7);
+        });
         var lo = 127, hi = 0; t.notes.forEach(function (n) { lo = Math.min(lo, n.m); hi = Math.max(hi, n.m); });
         var rng = Math.max(11, hi - lo), ph = lh - 14;
         c.fillStyle = t.color;
@@ -408,8 +413,10 @@
         }
         SU.selClip = null; sPanel(); sNeed(); return;
       }
+      var hit = stBlocks(t).filter(function (b) { return beat >= b.start && beat < b.start + b.len; })[0];
+      SU.selBlk = hit ? hit.id : null;
       SU.selClip = null; SU.tab = SU.tab === "mixer" || SU.tab === "fx" || SU.tab === "keys" || SU.tab === "rec" || SU.tab === "auto" || SU.tab === "pitch" || SU.tab === "chords" || SU.tab === "loops" ? SU.tab : "edit"; sPanel(); sNeed();
-      drag = { k: "seek2", x: p.x }; 
+      drag = hit ? { k: "block", t: t, b: hit, off: beat - hit.start, before: stSnap() } : { k: "seek2", x: p.x };
     });
     cv.addEventListener("pointermove", function (e) {
       if (!drag && e.pointerType === "mouse") {
@@ -417,7 +424,11 @@
         cv.style.cursor = hh ? (hh.z === "L" || hh.z === "R" ? "ew-resize" : hh.z === "FI" || hh.z === "FO" ? "pointer" : "grab") : "default";
       }
       if (!drag) return; var p = pt(e), beat = (p.x + SU.scrollX) / ST.zoom;
-      if (drag.k === "seek") sSeek(Math.max(0, snapB(beat)));
+      if (drag.k === "block") {
+        var to = Math.max(0, Math.round((beat - drag.off) / 4) * 4);
+        if (to + drag.b.len <= 512 && stBlockMove(drag.t, drag.b, to)) { if (to + drag.b.len > sBeats()) { ST.proj.bars = Math.ceil((to + drag.b.len) / 4); sSize(); } sNeed(); }
+      }
+      else if (drag.k === "seek") sSeek(Math.max(0, snapB(beat)));
       else if (drag.k === "loop") { var b = snapB(beat); ST.loopA = Math.min(drag.a, b); ST.loopB = Math.max(drag.a, b); sNeed(); }
       else if (drag.k === "punch") { var pb = snapB(beat); ST.punchA = Math.min(drag.a, pb); ST.punchB = Math.max(drag.a, pb); sNeed(); }
       else if (drag.k === "clip") { drag.clip.start = Math.max(0, snapB(beat - drag.dx)); sNeed(); }
@@ -431,6 +442,13 @@
     });
     cv.addEventListener("pointerup", function () { if (drag && drag.before) stCommit(drag.before); if (drag && drag.k !== "seek" && drag.k !== "seek2" && drag.k !== "loop") { stChanged(); if (drag.k === "punch") { sFlags(); if (SU.tab === "rec") sPanel(); } else sPanel(true); } drag = null; });
     cv.addEventListener("dblclick", function () { SU.tab = "edit"; sPanel(); });
+    cv.addEventListener("pointercancel", function () { if (drag && drag.before) stCommit(drag.before); drag = null; });
+    /* on touch screens a finger on the selected block moves it; anywhere else still scrolls */
+    cv.addEventListener("touchstart", function (e) {
+      var b = sBlockSel(), p = pt(e.touches[0]); if (!b) return;
+      var i = ST.proj.tracks.indexOf(stTrack(ST.sel)), y = 26 + i * SU.lh - SU.scrollY, beat = (p.x + SU.scrollX) / ST.zoom;
+      if (p.y >= y && p.y < y + SU.lh && beat >= b.start && beat < b.start + b.len) e.preventDefault();
+    }, { passive: false });
   }
   function sHeadsSel() { SU.el.querySelectorAll(".st-h").forEach(function (h, i) { h.classList.toggle("sel", ST.proj.tracks[i] && ST.proj.tracks[i].id === ST.sel); }); }
   function sSeek(b) {
@@ -493,7 +511,7 @@
     else if (SU.tab === "loops") sLoops(p, t);
     else if (!t) p.appendChild(sEl("p", "st-hint", "Add a track to start."));
     else if (t.kind === "audio") sClipTools(p, t);
-    else sRoll(p, t);
+    else { sBlockBar(p); sRoll(p, t); }
   }
   function sSlider(label, val, min, max, step, on, fmt) {
     var w = sEl("label", "st-sl"), v = sEl("b", "", fmt ? fmt(val) : String(val)), i = sEl("input"); i.type = "range"; i.min = min; i.max = max; i.step = step; i.value = val;
@@ -996,8 +1014,9 @@
       cv.style.width = w + "px"; cv.style.height = h + "px"; cv.width = Math.floor(w * dpr); cv.height = Math.floor(h * dpr); sRollDraw();
     }
     SU.roll.size = size;
-    scr.addEventListener("scroll", function () { SU.roll.sx = scr.scrollLeft; SU.roll.sy = scr.scrollTop; sRollDraw(); });
+    scr.addEventListener("scroll", function () { if (!SU.roll || SU.roll.cv !== cv) return; SU.roll.sx = scr.scrollLeft; SU.roll.sy = scr.scrollTop; sRollDraw(); });
     setTimeout(function () {
+      if (!SU.roll || SU.roll.cv !== cv) return; /* the panel was redrawn in the meantime */
       size();
       var mid = 60; if (t.notes.length) { mid = t.notes.reduce(function (a, n) { return a + n.m; }, 0) / t.notes.length; }
       scr.scrollTop = t.kind === "drums" ? 0 : Math.max(0, (R.hi - mid) * R.h - scr.clientHeight / 2 + SR_TOP);
@@ -1059,6 +1078,7 @@
       var p = pt(e); cv.setPointerCapture(e.pointerId);
       if (p.y < SR_TOP) { if (p.x > SR_KW) sSeek(Math.max(0, Math.round(((p.x - SR_KW + SU.roll.sx) / SU.rz) / SU.snap) * SU.snap)); return; }
       var a = at(p); if (a.m > R.hi || a.m < R.lo) return;
+      SU.selBlk = null; var bb = sQ(".st-blockbar"); if (bb) bb.hidden = true; sNeed();
       if (p.x < SR_KW) { stLive(t.kind === "drums" ? a.m : a.m, 0.8, true); drag = { k: "key", m: a.m }; return; }
       var n = hit(p);
       var before = stSnap();
@@ -1148,6 +1168,7 @@
     var mn = document.getElementById("st-menu"); if (e.code === "Escape" && mn) { mn.remove(); return; }
     if (e.code === "Escape") { sClose(); return; }
     if (e.code === "Home") { sQ("#st-rew").click(); return; }
+    if ((e.code === "Delete" || e.code === "Backspace") && sBlockSel()) { e.preventDefault(); sBlockDo("del"); return; }
     if ((e.code === "Delete" || e.code === "Backspace") && SU.roll) { e.preventDefault(); var t0 = SU.roll.t; stPush(); t0.notes = t0.notes.filter(function (n) { return !SU.selNotes[n.id]; }); SU.selNotes = {}; sRollDraw(); sNeed(); return; }
     if ((e.code === "Delete" || e.code === "Backspace") && SU.selClip) { var ct = stTrack(ST.sel); if (ct) { stPush(); ct.clips = ct.clips.filter(function (c) { return c.id !== SU.selClip; }); SU.selClip = null; sNeed(); sPanel(); } return; }
     var tr = stLiveTrack(); if (!tr) return;
