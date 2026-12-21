@@ -893,8 +893,8 @@
     mon.onclick = function () { stSetMonitor(!ST.monitor); sPanel(); };
     r2.appendChild(mon); inp.appendChild(r2);
     if (ST.monitor) { inp.appendChild(sSlider("Monitor volume", Math.round(ST.monVol * 100), 0, 150, 1, function (v) { ST.monVol = v / 100; if (ST.inp && ST.inp.mon) ST.inp.mon.gain.value = ST.monVol; }, function (v) { return v + "%"; })); inp.appendChild(sEl("p", "st-hint", "Use headphones while monitoring, or the speakers will feed back into the microphone. You hear your voice through the track's effects, as you record on an armed audio track.")); }
-    inp.appendChild(sSlider("Timing fix", ST.latency, 0, 300, 1, function (v) { ST.latency = v; }, function (v) { return v + " ms"; }));
-    inp.appendChild(sEl("p", "st-hint", "If your recordings land late against the beat (common with Bluetooth), raise this until they line up."));
+    inp.appendChild(sSlider("Timing fix", ST.latency, -200, 300, 1, function (v) { ST.latency = v; }, function (v) { return v + " ms"; }));
+    inp.appendChild(sEl("p", "st-hint", "If your recordings land late against the beat (common with Bluetooth), raise this until they line up. If they land early, lower it."));
     box.appendChild(inp);
     var pu = sEl("div", "st-tools"); pu.appendChild(sEl("h4", "", "Punch in and out"));
     pu.appendChild(sEl("p", "st-hint", "Re-record only a section. Recording starts a bar early so you can hear the lead-in, switches to recording at the punch-in, and stops at the punch-out. Set the range with Alt + drag on the ruler."));

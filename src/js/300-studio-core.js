@@ -536,7 +536,7 @@
     if (!ST.playing) return;
     if (ST.rec && stPunchOk() && stPosNow() >= ST.punchB + 0.05) { stStop(true); return; }
     var spb = stSpb(), end = ST.proj.bars * 4, lr = stLoopRange();
-    while (ST.nextT < ctx.currentTime + 0.2) {
+    while (ST.nextT < ctx.currentTime + 0.35) { /* enough headroom for a slow phone */
       if (ST.next >= 0) {
         if (lr && ST.next >= lr[1] - 1e-6) { ST.next = lr[0]; stSpanning(ST.next, ST.nextT); }
         else if (!lr && ST.next >= end + 2) { stStop(true); return; }
@@ -552,6 +552,15 @@
     var spb = stSpb(), p = ST.next - (ST.nextT - (ctx.currentTime - (ST.outLat || 0))) / spb;
     return p;
   }
+  var stWorker = null;
+  function stTimerStart() {
+    stTimerStop();
+    try {
+      if (!stWorker) { stWorker = new Worker("tick-worker.js"); stWorker.onmessage = stTick; stWorker.onerror = function () { stWorker = false; if (ST.playing) stTimerStart(); }; }
+    } catch (e) { stWorker = false; }
+    if (stWorker) stWorker.postMessage(25); else ST.timer = setInterval(stTick, 25);
+  }
+  function stTimerStop() { clearInterval(ST.timer); if (stWorker) stWorker.postMessage(0); }
   function stPlay(from, withRec) {
     stEnsure(); if (ST.playing) stStop(true);
     stRebuild();
@@ -562,7 +571,7 @@
     ST.next = start + pre; ST.nextT = ctx.currentTime + 0.12; ST.active = [];
     if (pre === 0) stSpanning(start, ST.nextT);
     ST.pos = start;
-    clearInterval(ST.timer); ST.timer = setInterval(stTick, 25); stTick();
+    stTimerStart(); stTick();
     stEmit("transport");
   }
   function stStop(keepPos) {
@@ -570,7 +579,7 @@
     if (ST.rec) stRecFinish();
     if (!ST.playing && !wasRec) { if (!keepPos) ST.pos = 0; stEmit("transport"); return; }
     var p = stPosNow();
-    ST.playing = false; clearInterval(ST.timer);
+    ST.playing = false; stTimerStop();
     ST.active.forEach(function (s) { try { s.stop(); } catch (e) {} }); ST.active = [];
     if (ctx && ST.proj) stRebuild();
     ST.pos = keepPos === true ? Math.max(0, Math.min(p, ST.proj.bars * 4)) : (ST.startBeat || 0);
@@ -588,7 +597,7 @@
   function stArmed() { return ST.proj.tracks.filter(function (t) { return t.arm; }); }
   /* ---------- microphone input: device, level meter, trim and monitoring ---------- */
   function stInputOpen() {
-    if (ST.inp && ST.inp.stream.active && ST.inp.ctx === ctx) return Promise.resolve(ST.inp);
+    if (ST.inp && ST.inp.stream.active && ST.inp.ctx === ctx) return stWorkletReady().then(function () { return ST.inp; });
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error("This browser cannot use a microphone."));
     var cons = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
     if (ST.inDev) cons.deviceId = { exact: ST.inDev };
@@ -600,8 +609,15 @@
       inp.an = ctx.createAnalyser(); inp.an.fftSize = 1024;
       inp.src.connect(inp.gain); inp.gain.connect(inp.an);
       ST.inp = inp; stMonRefresh(); stEmit("input");
-      return inp;
+      return stWorkletReady().then(function () { return inp; });
     });
+  }
+  var stWorklet = null; /* promise of true when the audio-thread recorder can be used */
+  function stWorkletReady() {
+    if (!stWorklet) stWorklet = ctx.audioWorklet && window.AudioWorkletNode
+      ? ctx.audioWorklet.addModule("rec-worklet.js").then(function () { ST.hasWorklet = true; return true; }).catch(function () { stWorklet = null; return false; })
+      : Promise.resolve(false);
+    return stWorklet;
   }
   function stInputClose() {
     var inp = ST.inp; if (!inp) return;
@@ -638,11 +654,15 @@
       ST.recState = { track: audioTr || null, notes: {}, newNotes: [], chunks: [], inp: inp || null, t0: 0 };
       if (stPunchOk()) ST.pos = Math.max(0, ST.punchA - 4 * (ST.preroll || 0));
       if (inp) {
-        var sp = ctx.createScriptProcessor(4096, 1, 1), z = ctx.createGain(); z.gain.value = 0;
-        sp.onaudioprocess = function (e) {
-          var rs = ST.recState; if (!rs || !ST.rec) return;
-          rs.chunks.push({ t: e.playbackTime, d: new Float32Array(e.inputBuffer.getChannelData(0)) });
-        };
+        var sp, z = ctx.createGain(); z.gain.value = 0;
+        var keep = function (t, d, timed) { if (ST.recState && ST.rec) ST.recState.chunks.push({ t: t, d: d, timed: timed }); };
+        if (ST.hasWorklet) {
+          sp = new AudioWorkletNode(ctx, "yobeat-recorder", { channelCount: 1, channelCountMode: "explicit" });
+          sp.port.onmessage = function (e) { keep(e.data.t, e.data.d, true); };
+        } else { /* older browsers */
+          sp = ctx.createScriptProcessor(4096, 1, 1);
+          sp.onaudioprocess = function (e) { keep(e.playbackTime, new Float32Array(e.inputBuffer.getChannelData(0))); };
+        }
         inp.gain.connect(sp); sp.connect(z); z.connect(ctx.destination);
         ST.recState.sp = sp; ST.recState.z = z;
       }
@@ -681,11 +701,12 @@
       try { rs.sp.disconnect(); rs.z.disconnect(); } catch (e) {}
       if (!ST.inKeep) stInputClose();
       if (rs.track && rs.chunks.length) {
-        var sr = ctx.sampleRate, total = 0; rs.chunks.forEach(function (c) { total += c.d.length; });
-        var all = new Float32Array(total), o = 0; rs.chunks.forEach(function (c) { all.set(c.d, o); o += c.d.length; });
+        var sr = ctx.sampleRate, total = 0, first = rs.chunks[0].t;
+        rs.chunks.forEach(function (c) { c.at = c.timed ? Math.round((c.t - first) * sr) : total; total = c.at + c.d.length; });
+        var all = new Float32Array(total); rs.chunks.forEach(function (c) { all.set(c.d, c.at); });
         var t00 = rs.chunks[0].t, lat = (ST.latency || 0) / 1000 + (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
-        var skip = Math.max(0, Math.round((rs.t0 - t00 + lat) * sr));
-        var take = all.subarray(Math.min(skip, all.length));
+        var skip = Math.round((rs.t0 - t00 + lat) * sr), take = all.subarray(Math.max(0, Math.min(skip, all.length)));
+        if (skip < 0) { take = new Float32Array(all.length - skip); take.set(all, -skip); } /* a negative timing fix moves the take later */
         if (take.length > sr * 0.05) {
           var b = ctx.createBuffer(1, take.length, sr); b.getChannelData(0).set(take);
           var id = stId(); ST.abuf[id] = b;

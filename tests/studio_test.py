@@ -113,6 +113,28 @@ try:
         pg.screenshot(path="/tmp/sections.png")
         check("no page errors with sections", not errors)
 
+        pg, errors = studio(1366, 768)
+        pg.evaluate("""() => {
+          navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
+            o.frequency.value = 440; o.connect(d); o.start(); await c.resume(); return d.stream; };
+          window.__old = 0; const f = AudioContext.prototype.createScriptProcessor;
+          AudioContext.prototype.createScriptProcessor = function (...a) { window.__old++; return f.apply(this, a); }; }""")
+        pg.click(".st-add"); pg.click("#st-menu >> text=Audio (voice")
+        pg.locator(".st-h").last.locator("[data-a=arm]").click()
+        pg.click("#st-rec"); pg.wait_for_timeout(4000)
+        pg.evaluate("() => { const end = Date.now() + 1000; while (Date.now() < end) {} }")   # freeze the screen
+        pg.wait_for_timeout(1000); pg.click("#st-rec"); pg.wait_for_timeout(2500)
+        take = pg.evaluate("""() => new Promise(ok => { indexedDB.open('yobeat-studio').onsuccess = e => {
+          e.target.result.transaction('audio').objectStore('audio').getAll().onsuccess = r => {
+            const a = r.target.result[0]; if (!a) return ok(null); const d = a.ch[0]; let run = 0, worst = 0;
+            for (let i = 2000; i < d.length - 2000; i++) { run = Math.abs(d[i]) < 1e-4 ? run + 1 : 0; worst = Math.max(worst, run); }
+            ok({ secs: d.length / a.sr, gap: worst / a.sr }); }; }; })""")
+        print("     take:", take)
+        check("records on the audio thread", pg.evaluate("window.__old") == 0)
+        check("take has the expected length", bool(take) and 2.8 < take["secs"] < 4.5)
+        check("no holes when the screen freezes", bool(take) and take["gap"] < 0.005)
+        check("no page errors while recording", not errors)
+
         pg, errors = studio(390, 780, True)
         def on_screen(s):
             r = pg.locator(s).bounding_box()
