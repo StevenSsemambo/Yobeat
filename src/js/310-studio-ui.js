@@ -145,10 +145,10 @@
   ];
   function sTour(i) {
     i = i || 0; var s = ST_TOUR[i], last = i === ST_TOUR.length - 1;
-    sModal("<div class=\"st-mh\"><h3></h3><button class=\"stb\" id=\"sm-x\" aria-label=\"Close\">&#10005;</button></div><p class=\"st-hint\" id=\"sm-t\"></p><div class=\"row\"><span class=\"st-hint\">" + (i + 1) + " of " + ST_TOUR.length + "</span><span class=\"st-sp\"></span><button class=\"chip\" id=\"sm-b\">Back</button><button class=\"cta\" id=\"sm-n\"></button></div>", function (c) {
+    sModal("<div class=\"st-mh\"><h3></h3><button class=\"stb\" id=\"sm-x\" aria-label=\"Close\">&#10005;</button></div><p class=\"st-hint\" id=\"sm-t\"></p><div class=\"row\"><span class=\"st-hint\">" + (i + 1) + " of " + ST_TOUR.length + "</span><span class=\"st-sp\"></span><button class=\"chip\" id=\"sm-g\">Ask the guide</button><button class=\"chip\" id=\"sm-b\">Back</button><button class=\"cta\" id=\"sm-n\"></button></div>", function (c) {
       c.querySelector("h3").textContent = s[0]; c.querySelector("#sm-t").textContent = s[1]; c.querySelector("#sm-n").textContent = last ? "Start making music" : "Next";
       function done() { try { localStorage.setItem("yobeat-studio-tour", "1"); } catch (e) {} sQ("#st-modal").hidden = true; }
-      c.querySelector("#sm-x").onclick = done; c.querySelector("#sm-b").hidden = i === 0;
+      c.querySelector("#sm-x").onclick = done; c.querySelector("#sm-g").onclick = function () { done(); gdSheet(true); }; c.querySelector("#sm-b").hidden = i === 0;
       c.querySelector("#sm-b").onclick = function () { sTour(i - 1); }; c.querySelector("#sm-n").onclick = function () { if (last) done(); else sTour(i + 1); };
     });
   }
