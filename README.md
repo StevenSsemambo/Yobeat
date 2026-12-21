@@ -167,7 +167,9 @@ Limits: recording needs microphone permission; Bluetooth headphones add delay (u
 A built-in assistant (the **Guide** button, bottom-left) that knows the whole app and shows you how things work by doing them on screen: it moves a pointer, spotlights the control, taps it, plays notes on the real piano and guitar, and builds music in the Studio while it explains. Everything runs offline.
 
 - `src/js/285-guide.js`: the engine. A step runner (point, tap, set, "you try", play keys/chords/frets, wait), the overlay (spotlight, pointer, caption bar with Pause / Next / Stop), spoken answers (browser speech synthesis, with a voice toggle), an offline question matcher (stemming plus keyword weighting, with special handling for chord names, notes and metronome tempos), the chat panel, and optional voice input (needs a connection on most phones).
-- `src/js/286-guide-topics.js`: what it knows. Each topic has keywords, a spoken answer and a script of steps. **When you add a feature to the app or the Studio, add a topic here** so the Guide can teach it.
+- `src/js/286-guide-topics.js`: what it knows. Each topic has keywords, a spoken answer and a script of steps. **When you add a feature to the app or the Studio, add a topic here (or in `287-guide-brain.js`)** so the Guide can teach it.
+- `src/js/287-guide-brain.js`: round 2. Music theory with playable demos, sound concepts (reverb, EQ, compression), lessons by name, screen awareness ("where am I", context chips), follow-ups ("again", "slower", "what next"), a quiz, typo tolerance, and "your turn" steps that listen to what you play and give feedback (`expect`).
+- 99 topics in all. Test: every topic's targets must exist at desktop and phone width.
 - It works on phones too: if a Studio control is behind the More button, the Guide opens More first. When the instrument goes full screen, the overlay moves in with it.
 - Questions it can't match offer the online tutor when a connection is available.
 - Tests: every topic is run in a fast mode that checks all targets exist (`missing` must be empty), plus a matcher test.
