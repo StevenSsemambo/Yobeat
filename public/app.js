@@ -5514,7 +5514,22 @@ var GD_TOPICS = [
         d.ch.forEach(function (a, i) { b.getChannelData(i).set(a); });
         b.saved = true; ST.abuf[k] = b;
       });
-    })).then(function () { stRebuild(); stEmit("load"); });
+    })).then(function () { stRebuild(); stEmit("load"); stClean(p.id, need, ST.abuf); });
+  }
+  /* Free the space taken by audio this song no longer uses. Runs only when a song is opened,
+     because Undo history is empty then; anything recorded since (in bufs) is kept. */
+  function stClean(id, need, bufs) {
+    var pre = id + ":";
+    stTx("audio", "readwrite", function (s) {
+      var rq = s.getAllKeys();
+      rq.onsuccess = function () {
+        rq.result.forEach(function (key) {
+          var k = String(key).slice(pre.length);
+          if (String(key).indexOf(pre) === 0 && need.indexOf(k) < 0 && !bufs[k]) s.delete(key);
+        });
+      };
+      return rq;
+    }).catch(function () {}); /* cleaning up is never urgent */
   }
 
   /* ---------- undo: snapshots of the project without the recordings themselves ---------- */
@@ -7061,7 +7076,7 @@ function stEncodeMp3(buf, kbps, progress) {
       if (w === "load") { if (SU.sec && SU.sec[1] > ST.proj.bars * 4) SU.sec = null; sSectionBar(); sHeads(); sSize(); sPanel(); sFlags(); sNeed(); }
       else if (w === "transport") { sFlags(); sNeed(); }
       else if (w === "history") sFlags();
-      else if (w === "saved") sSaveState(false);
+      else if (w === "saved") { sSaveState(false); sRemember(); }
       else if (w === "savefail") sSaveState(true);
       else if (w.indexOf("live:") === 0) sLiveKey(w);
     });
@@ -7113,16 +7128,18 @@ function stEncodeMp3(buf, kbps, progress) {
     if (ST.proj) { go(); return; }
     var last = null; try { last = localStorage.getItem("yobeat-studio-last"); } catch (e) {}
     stList().catch(function () { return []; }).then(function (all) {
-      var found = last && all.filter(function (p) { return p.id === last; })[0];
+      var found = (last && all.filter(function (p) { return p.id === last; })[0]) || all[0]; /* newest if none was noted */
       if (found) return stLoadProject(found);
       ST.proj = sTemplate("pop"); ST.sel = ST.proj.tracks[0].id; stEnsure(); stRebuild(); stChanged();
     }).then(go);
   }
   function sClose() {
     stAllOff(); stStop(); stSave(); sPrevStop();
-    try { if (ST.proj) localStorage.setItem("yobeat-studio-last", ST.proj.id); } catch (e) {}
+    sRemember();
     SU.open = false; SU.el.hidden = true; document.body.classList.remove("stage-open"); cancelAnimationFrame(SU.raf);
   }
+  /* note the open song as we go: a phone can kill the app without the Studio ever being closed */
+  function sRemember() { try { if (ST.proj) localStorage.setItem("yobeat-studio-last", ST.proj.id); } catch (e) {} }
   function sFields() {
     var p = ST.proj;
     sQ("#st-song").value = p.name; sQ("#st-bpm").value = p.bpm; sQ("#st-key").value = String(p.key); sQ("#st-scale").value = p.scale;

@@ -128,7 +128,7 @@
       if (w === "load") { if (SU.sec && SU.sec[1] > ST.proj.bars * 4) SU.sec = null; sSectionBar(); sHeads(); sSize(); sPanel(); sFlags(); sNeed(); }
       else if (w === "transport") { sFlags(); sNeed(); }
       else if (w === "history") sFlags();
-      else if (w === "saved") sSaveState(false);
+      else if (w === "saved") { sSaveState(false); sRemember(); }
       else if (w === "savefail") sSaveState(true);
       else if (w.indexOf("live:") === 0) sLiveKey(w);
     });
@@ -180,16 +180,18 @@
     if (ST.proj) { go(); return; }
     var last = null; try { last = localStorage.getItem("yobeat-studio-last"); } catch (e) {}
     stList().catch(function () { return []; }).then(function (all) {
-      var found = last && all.filter(function (p) { return p.id === last; })[0];
+      var found = (last && all.filter(function (p) { return p.id === last; })[0]) || all[0]; /* newest if none was noted */
       if (found) return stLoadProject(found);
       ST.proj = sTemplate("pop"); ST.sel = ST.proj.tracks[0].id; stEnsure(); stRebuild(); stChanged();
     }).then(go);
   }
   function sClose() {
     stAllOff(); stStop(); stSave(); sPrevStop();
-    try { if (ST.proj) localStorage.setItem("yobeat-studio-last", ST.proj.id); } catch (e) {}
+    sRemember();
     SU.open = false; SU.el.hidden = true; document.body.classList.remove("stage-open"); cancelAnimationFrame(SU.raf);
   }
+  /* note the open song as we go: a phone can kill the app without the Studio ever being closed */
+  function sRemember() { try { if (ST.proj) localStorage.setItem("yobeat-studio-last", ST.proj.id); } catch (e) {} }
   function sFields() {
     var p = ST.proj;
     sQ("#st-song").value = p.name; sQ("#st-bpm").value = p.bpm; sQ("#st-key").value = String(p.key); sQ("#st-scale").value = p.scale;

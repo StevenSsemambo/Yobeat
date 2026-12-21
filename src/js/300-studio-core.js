@@ -109,7 +109,22 @@
         d.ch.forEach(function (a, i) { b.getChannelData(i).set(a); });
         b.saved = true; ST.abuf[k] = b;
       });
-    })).then(function () { stRebuild(); stEmit("load"); });
+    })).then(function () { stRebuild(); stEmit("load"); stClean(p.id, need, ST.abuf); });
+  }
+  /* Free the space taken by audio this song no longer uses. Runs only when a song is opened,
+     because Undo history is empty then; anything recorded since (in bufs) is kept. */
+  function stClean(id, need, bufs) {
+    var pre = id + ":";
+    stTx("audio", "readwrite", function (s) {
+      var rq = s.getAllKeys();
+      rq.onsuccess = function () {
+        rq.result.forEach(function (key) {
+          var k = String(key).slice(pre.length);
+          if (String(key).indexOf(pre) === 0 && need.indexOf(k) < 0 && !bufs[k]) s.delete(key);
+        });
+      };
+      return rq;
+    }).catch(function () {}); /* cleaning up is never urgent */
   }
 
   /* ---------- undo: snapshots of the project without the recordings themselves ---------- */
