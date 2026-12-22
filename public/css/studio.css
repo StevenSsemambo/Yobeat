@@ -212,3 +212,5 @@
 .st-sampler { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 12px; }
 .st-sampler select { min-height: 36px; border-radius: 8px; border: 1px solid var(--s-line); background: var(--s-bg); color: var(--s-ink); font: inherit; }
 .st-top [hidden] { display: none !important; }
+.st-feel { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 8px 0; }
+.st-feel > * { flex: 1 1 160px; }

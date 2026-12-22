@@ -293,6 +293,27 @@ try:
             check("each lap of audio becomes a layer track", len(layers) >= 2 and all(abs(t[3][0] - 2.4) < 0.01 for t in layers))
             check("no page errors with the looper", not errors)
 
+        if want("feel"):
+            pg, errors = studio(390, 780, True)
+            pg.evaluate("() => { window.__st = []; const f = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (t, ...a) { window.__st.push(t); return f.call(this, t, ...a); }; }")
+            pg.click(".st-nav [data-view=edit]"); pg.wait_for_timeout(500)
+            pg.locator(".st-steps button").nth(6 * 8 + 1).click()      # Clap, second sixteenth (beat 0.25)
+            def clap_time():
+                pg.click("#st-rew"); pg.evaluate("window.__st = []"); pg.click("#st-play"); pg.wait_for_timeout(1500); pg.click("#st-play"); pg.wait_for_timeout(300)
+                ts = sorted(pg.evaluate("window.__st")); t0 = ts[0]
+                return [round(x - t0, 4) for x in ts if t0 + 0.1 < x < t0 + 0.27][:1]
+            def feel(name, v):
+                sl = pg.locator(".st-feel label", has_text=name).locator("input"); sl.fill(str(v)); pg.wait_for_timeout(200)
+            straight = clap_time(); feel("Swing", 100); swung = clap_time()
+            print("     clap offset:", straight, "->", swung)
+            check("swing delays the off-beat sixteenth", bool(straight) and bool(swung) and 0.04 < swung[0] - straight[0] < 0.06)
+            feel("Swing", 0); feel("Humanise", 100); human = clap_time()
+            check("humanise shifts the note a little", bool(human) and 0.0005 < abs(human[0] - straight[0]) < 0.03)
+            check("humanise repeats exactly", clap_time() == human)
+            pg.click("#st-undo"); pg.wait_for_timeout(300)
+            check("undo works on the feel sliders", pg.locator(".st-feel label", has_text="Humanise").locator("input").input_value() == "0")
+            check("no page errors with feel", not errors)
+
         b.close()
 finally:
     srv.kill()

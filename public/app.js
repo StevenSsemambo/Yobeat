@@ -6527,7 +6527,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
       var ch = ST.chans[tr.id]; if (!ch) return;
       stAutoChunk(tr, ch, a, b, t0, spb);
       if (tr.kind !== "audio") {
-        tr.notes.forEach(function (n) { if (n.t >= a - 1e-6 && n.t < b - 1e-6) stPlayNote(tr, n, t0 + (n.t - a) * spb, ch); });
+        tr.notes.forEach(function (n) { if (n.t >= a - 1e-6 && n.t < b - 1e-6) { var f = stFeel(tr, n); stPlayNote(tr, f.n, t0 + (n.t + f.dt - a) * spb, ch); } });
       } else {
         tr.clips.forEach(function (c) {
           if (c.start >= a - 1e-6 && c.start < b - 1e-6) { var s = stPlayClip(c, t0 + (c.start - a) * spb, 0, ch); if (s) ST.active.push(s); }
@@ -7033,7 +7033,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
       p.tracks.forEach(function (t) { chans[t.id] = stBuildChan(off, g, t, chans); });
       p.tracks.forEach(function (t) {
         var ch = chans[t.id]; if (opts.only && opts.only !== t.id) return;
-        t.notes.forEach(function (n) { stPlayNote(t, n, n.t * spb, ch); });
+        t.notes.forEach(function (n) { var f = stFeel(t, n); stPlayNote(t, f.n, (n.t + f.dt) * spb, ch); });
         t.clips.forEach(function (c) { stPlayClip(c, c.start * spb, 0, ch); });
         stAutoFull(t, ch, spb);
       });
@@ -8137,8 +8137,8 @@ function stEncodeMp3(buf, kbps, progress) {
     else if (SU.tab === "loops") sLoops(p, t);
     else if (!t) p.appendChild(sEl("p", "st-hint", "Add a track to start."));
     else if (t.kind === "audio") sClipTools(p, t);
-    else if (t.kind === "drums" && sDrumMode() === "steps") sSteps(p, t);
-    else { if (t.kind === "drums") sDrumSwitch(p); if (t.kind === "sampler") sSamplerBar(p, t); sRoll(p, t); }
+    else if (t.kind === "drums" && sDrumMode() === "steps") { sSteps(p, t); sFeelBar(p, t); }
+    else { if (t.kind === "drums") sDrumSwitch(p); if (t.kind === "sampler") sSamplerBar(p, t); sFeelBar(p, t); sRoll(p, t); }
   }
   function sSlider(label, val, min, max, step, on, fmt) {
     var w = sEl("label", "st-sl"), v = sEl("b", "", fmt ? fmt(val) : String(val)), i = sEl("input"); i.type = "range"; i.min = min; i.max = max; i.step = step; i.value = val;
@@ -9178,6 +9178,29 @@ function stEncodeMp3(buf, kbps, progress) {
     b.setAttribute("aria-pressed", ST.looper ? "true" : "false");
     b.textContent = ST.looper && ST.rec && rs && rs.looper ? "Lap " + (Math.max(0, rs.lap) + 1) : "Looper";
     u.hidden = !(ST.looper && ST.rec && rs && rs.layers && rs.layers.length);
+  }
+
+/* ==== 314-studio-feel.js ==== */
+  /* ---------- feel: swing and humanise, applied as the notes are played (the notes themselves never change) ----------
+     Swing delays the off-beat sixteenths (100 = a triplet feel). Humanise adds a small, repeatable lateness
+     and softness to each note, so it grooves the same way every time you play or export. */
+  function stRnd(id, k) {
+    var x = k * 7919;
+    for (var i = 0; i < String(id).length; i++) x = (Math.imul(x, 31) + String(id).charCodeAt(i)) | 0;
+    x ^= x >>> 13; x = Math.imul(x, 0x5bd1e995); x ^= x >>> 15;
+    return (x >>> 0) / 4294967296;
+  }
+  function stFeel(tr, n) {
+    var dt = 0, v = n.v;
+    if (tr.swing) { var q = (n.t * 4) % 2; if (q > 0.8 && q < 1.2) dt += tr.swing / 100 / 12; }
+    if (tr.human) { var h = tr.human / 100; dt += h * 0.03 * stRnd(n.id, 1); v = Math.max(0.05, (v == null ? 0.8 : v) * (1 - h * 0.25 * stRnd(n.id, 2))); }
+    return dt || v !== n.v ? { dt: dt, n: Object.assign({}, n, { v: v }) } : { dt: 0, n: n };
+  }
+  function sFeelBar(p, t) {
+    var bar = sEl("div", "st-feel");
+    bar.appendChild(sSlider("Swing", t.swing || 0, 0, 100, 5, function (v, fin) { if (fin) stPush(); t.swing = v; stChanged(); }, function (v) { return v ? v + "%" : "Straight"; }));
+    bar.appendChild(sSlider("Humanise", t.human || 0, 0, 100, 5, function (v, fin) { if (fin) stPush(); t.human = v; stChanged(); }, function (v) { return v ? v + "%" : "Exact"; }));
+    p.appendChild(bar);
   }
 
 /* ==== 900-init.js ==== */

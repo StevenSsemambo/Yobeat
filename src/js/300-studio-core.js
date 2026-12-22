@@ -526,7 +526,7 @@
       var ch = ST.chans[tr.id]; if (!ch) return;
       stAutoChunk(tr, ch, a, b, t0, spb);
       if (tr.kind !== "audio") {
-        tr.notes.forEach(function (n) { if (n.t >= a - 1e-6 && n.t < b - 1e-6) stPlayNote(tr, n, t0 + (n.t - a) * spb, ch); });
+        tr.notes.forEach(function (n) { if (n.t >= a - 1e-6 && n.t < b - 1e-6) { var f = stFeel(tr, n); stPlayNote(tr, f.n, t0 + (n.t + f.dt - a) * spb, ch); } });
       } else {
         tr.clips.forEach(function (c) {
           if (c.start >= a - 1e-6 && c.start < b - 1e-6) { var s = stPlayClip(c, t0 + (c.start - a) * spb, 0, ch); if (s) ST.active.push(s); }
@@ -1032,7 +1032,7 @@
       p.tracks.forEach(function (t) { chans[t.id] = stBuildChan(off, g, t, chans); });
       p.tracks.forEach(function (t) {
         var ch = chans[t.id]; if (opts.only && opts.only !== t.id) return;
-        t.notes.forEach(function (n) { stPlayNote(t, n, n.t * spb, ch); });
+        t.notes.forEach(function (n) { var f = stFeel(t, n); stPlayNote(t, f.n, (n.t + f.dt) * spb, ch); });
         t.clips.forEach(function (c) { stPlayClip(c, c.start * spb, 0, ch); });
         stAutoFull(t, ch, spb);
       });

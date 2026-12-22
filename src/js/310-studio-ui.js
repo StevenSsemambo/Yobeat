@@ -577,8 +577,8 @@
     else if (SU.tab === "loops") sLoops(p, t);
     else if (!t) p.appendChild(sEl("p", "st-hint", "Add a track to start."));
     else if (t.kind === "audio") sClipTools(p, t);
-    else if (t.kind === "drums" && sDrumMode() === "steps") sSteps(p, t);
-    else { if (t.kind === "drums") sDrumSwitch(p); if (t.kind === "sampler") sSamplerBar(p, t); sRoll(p, t); }
+    else if (t.kind === "drums" && sDrumMode() === "steps") { sSteps(p, t); sFeelBar(p, t); }
+    else { if (t.kind === "drums") sDrumSwitch(p); if (t.kind === "sampler") sSamplerBar(p, t); sFeelBar(p, t); sRoll(p, t); }
   }
   function sSlider(label, val, min, max, step, on, fmt) {
     var w = sEl("label", "st-sl"), v = sEl("b", "", fmt ? fmt(val) : String(val)), i = sEl("input"); i.type = "range"; i.min = min; i.max = max; i.step = step; i.value = val;
