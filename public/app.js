@@ -6552,6 +6552,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
   function stPunchOk() { return ST.punch && ST.punchA != null && ST.punchB != null && ST.punchB > ST.punchA + 1e-6; }
   function stTick() {
     if (!ST.playing) return;
+    if (ST.rec && ST.recState && ST.recState.looper) stLooperLap();
     if (ST.rec && stPunchOk() && stPosNow() >= ST.punchB + 0.05) { stStop(true); return; }
     var spb = stSpb(), end = ST.proj.bars * 4, lr = stLoopRange();
     while (ST.nextT < ctx.currentTime + 0.35) { /* enough headroom for a slow phone */
@@ -6672,6 +6673,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
       ST.rec = true;
       ST.recState = { track: audioTr || null, notes: {}, newNotes: [], chunks: [], inp: inp || null, t0: 0 };
       if (stPunchOk()) ST.pos = Math.max(0, ST.punchA - 4 * (ST.preroll || 0));
+      if (ST.looper && stLoopRange()) { ST.pos = stLoopRange()[0]; Object.assign(ST.recState, { looper: true, lap: 0, layers: [], pushed: true }); stPush(); }
       if (inp) {
         var sp, z = ctx.createGain(); z.gain.value = 0;
         var keep = function (t, d, timed) { if (ST.recState && ST.rec) ST.recState.chunks.push({ t: t, d: d, timed: timed }); };
@@ -6688,7 +6690,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
       stPlay(ST.pos, true);
       ST.recState.startBeat = ST.startBeat;
       ST.recState.t0 = ST.count ? ST.nextT + 4 * spb : ST.nextT;
-      if (audioTr && ST.chans[audioTr.id]) {
+      if (audioTr && ST.chans[audioTr.id] && !ST.looper) {
         /* the old take under the one being recorded is silenced (the whole track, or only between punch in and out) */
         var pm = ST.chans[audioTr.id].pm.gain, t0 = ST.recState.t0;
         if (stPunchOk()) { pm.setValueAtTime(1, 0); pm.setValueAtTime(0, t0 + (ST.punchA - ST.startBeat) * spb); pm.setValueAtTime(1, t0 + (ST.punchB - ST.startBeat) * spb); }
@@ -6702,7 +6704,8 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
   }
   function stRecNote(m, vel, down) {
     var rs = ST.recState; if (!ST.rec || !rs || !ST.playing) return;
-    var beat = stPosNow();
+    if (rs.looper && ctx.currentTime - (ST.outLat || 0) < rs.t0) return; /* still counting in */
+    var beat = stRecBeat();
     if (beat < rs.startBeat) return;
     if (stPunchOk() && down && (beat < ST.punchA || beat >= ST.punchB)) return;
     var tr = stArmed().filter(function (t) { return t.kind !== "audio"; })[0]; if (!tr) return;
@@ -6711,10 +6714,10 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
   }
   function stRecFinish() {
     var rs = ST.recState; if (!rs) { ST.rec = false; return; }
-    ST.rec = false; var spb = stSpb(), endBeat = stPosNow();
+    ST.rec = false; var spb = stSpb(), endBeat = stRecBeat();
     Object.keys(rs.notes).forEach(function (k) { var n = rs.notes[k]; rs.newNotes.push({ tr: n.tr, n: { id: stId(), m: n.m, t: n.t, d: Math.max(0.0625, endBeat - n.t), v: n.v } }); });
     var changed = false;
-    if (rs.newNotes.length || (rs.track && rs.chunks.length)) stPush();
+    if (!rs.pushed && (rs.newNotes.length || (rs.track && rs.chunks.length))) stPush();
     rs.newNotes.forEach(function (x) { if (stPunchOk()) x.n.d = Math.max(0.0625, Math.min(x.n.d, ST.punchB - x.n.t)); x.tr.notes.push(x.n); changed = true; });
     if (rs.inp) {
       try { rs.sp.disconnect(); rs.z.disconnect(); } catch (e) {}
@@ -6726,7 +6729,8 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
         var t00 = rs.chunks[0].t, lat = (ST.latency || 0) / 1000 + (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
         var skip = Math.round((rs.t0 - t00 + lat) * sr), take = all.subarray(Math.max(0, Math.min(skip, all.length)));
         if (skip < 0) { take = new Float32Array(all.length - skip); take.set(all, -skip); } /* a negative timing fix moves the take later */
-        if (take.length > sr * 0.05) {
+        if (rs.looper) { if (stLooperAudio(rs, take, sr)) changed = true; }
+        else if (take.length > sr * 0.05) {
           var b = ctx.createBuffer(1, take.length, sr); b.getChannelData(0).set(take);
           var id = stId(); ST.abuf[id] = b;
           var cs = rs.startBeat, off = 0, dur = b.duration;
@@ -6741,7 +6745,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
         }
       }
     }
-    ST.recState = null;
+    ST.recState = null; if (ST.looper) stEmit("looper");
     if (changed) { stChanged(); stEmit("load"); }
   }
 
@@ -7615,7 +7619,7 @@ function stEncodeMp3(buf, kbps, progress) {
       "<div class=\"st-clock\"><b id=\"st-pos\">1.1.1</b><small id=\"st-time\">0:00.0</small></div>" +
       "<label class=\"st-f st-x\">BPM<input id=\"st-bpm\" type=\"number\" min=\"40\" max=\"220\" value=\"100\"></label>" +
       "<label class=\"st-f st-x\">Key<select id=\"st-key\"></select><select id=\"st-scale\"></select></label>" +
-      "<button class=\"stb st-x\" id=\"st-loop\" aria-pressed=\"false\">Loop</button><button class=\"stb st-x\" id=\"st-punch\" aria-pressed=\"false\" title=\"Punch in and out: re-record only a section\">Punch</button>" +
+      "<button class=\"stb st-x\" id=\"st-loop\" aria-pressed=\"false\">Loop</button><button class=\"stb st-x\" id=\"st-looper\" aria-pressed=\"false\" title=\"Record layer after layer over the loop\">Looper</button><button class=\"stb st-x\" id=\"st-lundo\" hidden>Undo layer</button><button class=\"stb st-x\" id=\"st-punch\" aria-pressed=\"false\" title=\"Punch in and out: re-record only a section\">Punch</button>" +
       "<button class=\"stb st-x\" id=\"st-metro\" aria-pressed=\"true\">Click</button>" +
       "<button class=\"stb st-x\" id=\"st-count\" aria-pressed=\"true\">Count-in</button>" +
       "<canvas class=\"st-x\" id=\"st-meter\" width=\"60\" height=\"28\" aria-label=\"Output level\"></canvas>" +
@@ -7654,6 +7658,7 @@ function stEncodeMp3(buf, kbps, progress) {
     q("#st-key").onchange = function (e) { ST.proj.key = Number(e.target.value); stChanged(); sNeed(); sPanel(); };
     q("#st-scale").onchange = function (e) { ST.proj.scale = e.target.value; stChanged(); sNeed(); sPanel(); };
     q("#st-loop").onclick = function () { ST.loop = !ST.loop; sFlags(); sNeed(); };
+    q("#st-looper").onclick = sLooperToggle; q("#st-lundo").onclick = function () { stLooperUndo(); sNeed(); };
     q("#st-punch").onclick = function () {
       ST.punch = !ST.punch;
       if (ST.punch && !(ST.punchA != null && ST.punchB > ST.punchA)) {
@@ -7686,6 +7691,7 @@ function stEncodeMp3(buf, kbps, progress) {
       if (w === "load") { if (SU.sec && SU.sec[1] > ST.proj.bars * 4) SU.sec = null; sSectionBar(); sHeads(); sSize(); sPanel(); sFlags(); sNeed(); }
       else if (w === "transport") { sFlags(); sNeed(); }
       else if (w === "history") sFlags();
+      else if (w === "looper") { sLooperUI(); sNeed(); }
       else if (w === "saved") { sSaveState(false); sRemember(); }
       else if (w === "savefail") sSaveState(true);
       else if (w.indexOf("live:") === 0) sLiveKey(w);
@@ -9114,6 +9120,64 @@ function stEncodeMp3(buf, kbps, progress) {
       rt.value = smp.root; rt.onchange = function () { stPush(); smp.root = Number(rt.value); stChanged(); }; bar.appendChild(rt);
     }
     p.appendChild(bar);
+  }
+
+/* ==== 313-studio-looper.js ==== */
+  /* ---------- looper: record over a loop, lap after lap, and every lap is a layer ----------
+     Notes join the track at the end of each lap, so you hear them from the next lap on.
+     Audio laps are cut from the recording when you stop and become one new track each. */
+  function stRecBeat() { /* the playing position, kept inside the loop while looping */
+    var p = stPosNow(), lr = ST.looper && stLoopRange();
+    if (lr) { var len = lr[1] - lr[0]; while (p < lr[0]) p += len; while (p >= lr[1]) p -= len; }
+    return p;
+  }
+  function stLapOf(rs) {
+    var lr = stLoopRange(), lapSec = (lr[1] - lr[0]) * stSpb();
+    return Math.floor((ctx.currentTime - (ST.outLat || 0) - rs.t0) / lapSec);
+  }
+  function stLooperLap() {
+    var rs = ST.recState, lr = stLoopRange(); if (!rs || !lr || !rs.t0 || ctx.currentTime - (ST.outLat || 0) < rs.t0) return; /* t0 is set just after playback starts */
+    var lap = stLapOf(rs); if (lap <= rs.lap) return;
+    Object.keys(rs.notes).forEach(function (k) { /* a held note ends with the lap and starts again in the next */
+      var n = rs.notes[k]; rs.newNotes.push({ tr: n.tr, n: { id: stId(), m: n.m, t: n.t, d: Math.max(0.0625, lr[1] - n.t), v: n.v } }); n.t = lr[0];
+    });
+    var ids = []; rs.newNotes.forEach(function (x) { x.tr.notes.push(x.n); ids.push([x.tr, x.n.id]); }); rs.newNotes = [];
+    if (ids.length) { rs.layers.push(ids); stChanged(); }
+    rs.lap = lap; stEmit("looper");
+  }
+  function stLooperUndo() {
+    var rs = ST.recState, ids = rs && rs.layers && rs.layers.pop(); if (!ids) return;
+    ids.forEach(function (x) { x[0].notes = x[0].notes.filter(function (n) { return n.id !== x[1]; }); });
+    stChanged(); stEmit("looper");
+  }
+  function stLooperAudio(rs, take, sr) {
+    var lr = stLoopRange(), L = Math.round((lr[1] - lr[0]) * stSpb() * sr), laps = Math.floor(take.length / L + 0.5), at = ST.proj.tracks.indexOf(rs.track) + 1, made = false;
+    for (var k = 0; k < laps; k++) {
+      var seg = new Float32Array(L); seg.set(take.subarray(k * L, Math.min((k + 1) * L, take.length)));
+      var e = 0; for (var i = 0; i < L; i += 16) e += seg[i] * seg[i]; if (Math.sqrt(e / (L / 16)) < 0.003) continue;
+      var b = ctx.createBuffer(1, L, sr); b.getChannelData(0).set(seg); var id = stId(); ST.abuf[id] = b;
+      var t = stNewTrack("audio"); t.name = rs.track.name.slice(0, 16) + " layer " + (k + 1); t.fx = JSON.parse(JSON.stringify(rs.track.fx)); t.vol = rs.track.vol;
+      t.clips.push({ id: stId(), buf: id, start: lr[0], off: 0, dur: L / sr, gain: 1, fi: 0, fo: 0 });
+      ST.proj.tracks.splice(at++, 0, t); made = true;
+    }
+    return made;
+  }
+  function sLooperToggle() {
+    ST.looper = !ST.looper;
+    if (ST.looper) {
+      if (ST.playing) stStop(true);
+      var lr = ST.loop && ST.loopA != null && ST.loopB > ST.loopA;
+      if (!lr) { ST.loopA = Math.floor(ST.pos / 4) * 4; ST.loopB = ST.loopA + 8; if (ST.loopB > ST.proj.bars * 4) ST.proj.bars = ST.loopB / 4; }
+      ST.loop = true; ST.count = true; sSize();
+      sToast("Looper on: arm a track, press record, and play over the loop. Each lap is a layer.");
+    }
+    sFlags(); sNeed(); sLooperUI();
+  }
+  function sLooperUI() {
+    var b = sQ("#st-looper"), u = sQ("#st-lundo"), rs = ST.recState;
+    b.setAttribute("aria-pressed", ST.looper ? "true" : "false");
+    b.textContent = ST.looper && ST.rec && rs && rs.looper ? "Lap " + (Math.max(0, rs.lap) + 1) : "Looper";
+    u.hidden = !(ST.looper && ST.rec && rs && rs.layers && rs.layers.length);
   }
 
 /* ==== 900-init.js ==== */

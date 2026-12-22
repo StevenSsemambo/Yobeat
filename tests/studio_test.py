@@ -263,6 +263,36 @@ try:
             check("the sample survives a restart and cleanup", kept)
             check("no page errors with the sampler", not errors)
 
+        if want("looper"):
+            pg, errors = studio(1366, 768)
+            pg.evaluate("""() => { navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
+              o.frequency.value = 330; o.connect(d); o.start(); await c.resume(); return d.stream; }; }""")
+            pg.fill("#st-bpm", "200"); pg.locator("#st-bpm").blur(); pg.wait_for_timeout(300)
+            def project():
+                pg.wait_for_timeout(1900)
+                return pg.evaluate("""() => new Promise(ok => { indexedDB.open('yobeat-studio').onsuccess = e => {
+                  e.target.result.transaction('projects').objectStore('projects').getAll().onsuccess = r => {
+                    const p = r.target.result.sort((a, b) => b.saved - a.saved)[0]; ok(p.tracks.map(t => [t.name, t.kind, t.notes.length, t.clips.map(c => c.dur)])); }; }; })""")
+            check("Looper button turns on a two-bar loop", (pg.click("#st-looper"), pg.get_attribute("#st-looper", "aria-pressed"))[1] == "true")
+            before = [t for t in project() if t[0] == "Drums"][0][2]
+            pg.locator(".st-h").first.locator("[data-a=arm]").click(); pg.evaluate("document.activeElement.blur()")
+            pg.click("#st-rec"); pg.wait_for_timeout(2000)         # count-in is 1.2 s at 200 BPM, then each lap lasts 2.4 s
+            pg.keyboard.press("z"); pg.wait_for_timeout(2600)       # a hit in lap 1, then lap 2 begins
+            check("a layer is kept after each lap (Undo layer appears)", pg.is_visible("#st-lundo"))
+            pg.keyboard.press("x"); pg.wait_for_timeout(2200)       # a hit in lap 2
+            pg.click("#st-rec"); pg.wait_for_timeout(800)
+            after = [t for t in project() if t[0] == "Drums"][0][2]
+            check("both laps' hits were recorded", after == before + 2)
+            pg.click("#st-undo"); check("one Undo removes the whole looper session", [t for t in project() if t[0] == "Drums"][0][2] == before)
+            # audio: every lap becomes its own track
+            pg.click(".st-add"); pg.click("#st-menu >> text=Audio (voice"); pg.locator(".st-h").last.locator("[data-a=arm]").click()
+            pg.locator(".st-h").first.locator("[data-a=arm]").click()
+            pg.click("#st-rec"); pg.wait_for_timeout(1200 + 2400 * 2 + 1200); pg.click("#st-rec"); pg.wait_for_timeout(1000)
+            layers = [t for t in project() if "layer" in t[0]]
+            print("     layers:", layers)
+            check("each lap of audio becomes a layer track", len(layers) >= 2 and all(abs(t[3][0] - 2.4) < 0.01 for t in layers))
+            check("no page errors with the looper", not errors)
+
         b.close()
 finally:
     srv.kill()

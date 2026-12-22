@@ -551,6 +551,7 @@
   function stPunchOk() { return ST.punch && ST.punchA != null && ST.punchB != null && ST.punchB > ST.punchA + 1e-6; }
   function stTick() {
     if (!ST.playing) return;
+    if (ST.rec && ST.recState && ST.recState.looper) stLooperLap();
     if (ST.rec && stPunchOk() && stPosNow() >= ST.punchB + 0.05) { stStop(true); return; }
     var spb = stSpb(), end = ST.proj.bars * 4, lr = stLoopRange();
     while (ST.nextT < ctx.currentTime + 0.35) { /* enough headroom for a slow phone */
@@ -671,6 +672,7 @@
       ST.rec = true;
       ST.recState = { track: audioTr || null, notes: {}, newNotes: [], chunks: [], inp: inp || null, t0: 0 };
       if (stPunchOk()) ST.pos = Math.max(0, ST.punchA - 4 * (ST.preroll || 0));
+      if (ST.looper && stLoopRange()) { ST.pos = stLoopRange()[0]; Object.assign(ST.recState, { looper: true, lap: 0, layers: [], pushed: true }); stPush(); }
       if (inp) {
         var sp, z = ctx.createGain(); z.gain.value = 0;
         var keep = function (t, d, timed) { if (ST.recState && ST.rec) ST.recState.chunks.push({ t: t, d: d, timed: timed }); };
@@ -687,7 +689,7 @@
       stPlay(ST.pos, true);
       ST.recState.startBeat = ST.startBeat;
       ST.recState.t0 = ST.count ? ST.nextT + 4 * spb : ST.nextT;
-      if (audioTr && ST.chans[audioTr.id]) {
+      if (audioTr && ST.chans[audioTr.id] && !ST.looper) {
         /* the old take under the one being recorded is silenced (the whole track, or only between punch in and out) */
         var pm = ST.chans[audioTr.id].pm.gain, t0 = ST.recState.t0;
         if (stPunchOk()) { pm.setValueAtTime(1, 0); pm.setValueAtTime(0, t0 + (ST.punchA - ST.startBeat) * spb); pm.setValueAtTime(1, t0 + (ST.punchB - ST.startBeat) * spb); }
@@ -701,7 +703,8 @@
   }
   function stRecNote(m, vel, down) {
     var rs = ST.recState; if (!ST.rec || !rs || !ST.playing) return;
-    var beat = stPosNow();
+    if (rs.looper && ctx.currentTime - (ST.outLat || 0) < rs.t0) return; /* still counting in */
+    var beat = stRecBeat();
     if (beat < rs.startBeat) return;
     if (stPunchOk() && down && (beat < ST.punchA || beat >= ST.punchB)) return;
     var tr = stArmed().filter(function (t) { return t.kind !== "audio"; })[0]; if (!tr) return;
@@ -710,10 +713,10 @@
   }
   function stRecFinish() {
     var rs = ST.recState; if (!rs) { ST.rec = false; return; }
-    ST.rec = false; var spb = stSpb(), endBeat = stPosNow();
+    ST.rec = false; var spb = stSpb(), endBeat = stRecBeat();
     Object.keys(rs.notes).forEach(function (k) { var n = rs.notes[k]; rs.newNotes.push({ tr: n.tr, n: { id: stId(), m: n.m, t: n.t, d: Math.max(0.0625, endBeat - n.t), v: n.v } }); });
     var changed = false;
-    if (rs.newNotes.length || (rs.track && rs.chunks.length)) stPush();
+    if (!rs.pushed && (rs.newNotes.length || (rs.track && rs.chunks.length))) stPush();
     rs.newNotes.forEach(function (x) { if (stPunchOk()) x.n.d = Math.max(0.0625, Math.min(x.n.d, ST.punchB - x.n.t)); x.tr.notes.push(x.n); changed = true; });
     if (rs.inp) {
       try { rs.sp.disconnect(); rs.z.disconnect(); } catch (e) {}
@@ -725,7 +728,8 @@
         var t00 = rs.chunks[0].t, lat = (ST.latency || 0) / 1000 + (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
         var skip = Math.round((rs.t0 - t00 + lat) * sr), take = all.subarray(Math.max(0, Math.min(skip, all.length)));
         if (skip < 0) { take = new Float32Array(all.length - skip); take.set(all, -skip); } /* a negative timing fix moves the take later */
-        if (take.length > sr * 0.05) {
+        if (rs.looper) { if (stLooperAudio(rs, take, sr)) changed = true; }
+        else if (take.length > sr * 0.05) {
           var b = ctx.createBuffer(1, take.length, sr); b.getChannelData(0).set(take);
           var id = stId(); ST.abuf[id] = b;
           var cs = rs.startBeat, off = 0, dur = b.duration;
@@ -740,7 +744,7 @@
         }
       }
     }
-    ST.recState = null;
+    ST.recState = null; if (ST.looper) stEmit("looper");
     if (changed) { stChanged(); stEmit("load"); }
   }
 

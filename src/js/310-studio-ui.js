@@ -59,7 +59,7 @@
       "<div class=\"st-clock\"><b id=\"st-pos\">1.1.1</b><small id=\"st-time\">0:00.0</small></div>" +
       "<label class=\"st-f st-x\">BPM<input id=\"st-bpm\" type=\"number\" min=\"40\" max=\"220\" value=\"100\"></label>" +
       "<label class=\"st-f st-x\">Key<select id=\"st-key\"></select><select id=\"st-scale\"></select></label>" +
-      "<button class=\"stb st-x\" id=\"st-loop\" aria-pressed=\"false\">Loop</button><button class=\"stb st-x\" id=\"st-punch\" aria-pressed=\"false\" title=\"Punch in and out: re-record only a section\">Punch</button>" +
+      "<button class=\"stb st-x\" id=\"st-loop\" aria-pressed=\"false\">Loop</button><button class=\"stb st-x\" id=\"st-looper\" aria-pressed=\"false\" title=\"Record layer after layer over the loop\">Looper</button><button class=\"stb st-x\" id=\"st-lundo\" hidden>Undo layer</button><button class=\"stb st-x\" id=\"st-punch\" aria-pressed=\"false\" title=\"Punch in and out: re-record only a section\">Punch</button>" +
       "<button class=\"stb st-x\" id=\"st-metro\" aria-pressed=\"true\">Click</button>" +
       "<button class=\"stb st-x\" id=\"st-count\" aria-pressed=\"true\">Count-in</button>" +
       "<canvas class=\"st-x\" id=\"st-meter\" width=\"60\" height=\"28\" aria-label=\"Output level\"></canvas>" +
@@ -98,6 +98,7 @@
     q("#st-key").onchange = function (e) { ST.proj.key = Number(e.target.value); stChanged(); sNeed(); sPanel(); };
     q("#st-scale").onchange = function (e) { ST.proj.scale = e.target.value; stChanged(); sNeed(); sPanel(); };
     q("#st-loop").onclick = function () { ST.loop = !ST.loop; sFlags(); sNeed(); };
+    q("#st-looper").onclick = sLooperToggle; q("#st-lundo").onclick = function () { stLooperUndo(); sNeed(); };
     q("#st-punch").onclick = function () {
       ST.punch = !ST.punch;
       if (ST.punch && !(ST.punchA != null && ST.punchB > ST.punchA)) {
@@ -130,6 +131,7 @@
       if (w === "load") { if (SU.sec && SU.sec[1] > ST.proj.bars * 4) SU.sec = null; sSectionBar(); sHeads(); sSize(); sPanel(); sFlags(); sNeed(); }
       else if (w === "transport") { sFlags(); sNeed(); }
       else if (w === "history") sFlags();
+      else if (w === "looper") { sLooperUI(); sNeed(); }
       else if (w === "saved") { sSaveState(false); sRemember(); }
       else if (w === "savefail") sSaveState(true);
       else if (w.indexOf("live:") === 0) sLiveKey(w);
