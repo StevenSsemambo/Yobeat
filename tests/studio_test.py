@@ -34,6 +34,11 @@ try:
             return pg, errors
 
         if want("basics"):
+            pgw = b.new_page(viewport={"width": 1366, "height": 768}); pgw.add_init_script(HOOK + "; window.Worker = function () { return { postMessage() {}, terminate() {} }; };")
+            pgw.goto("http://localhost:8799"); pgw.wait_for_timeout(2500); pgw.evaluate("document.getElementById('open-studio').click()"); pgw.wait_for_timeout(1500)
+            pgw.click("#st-play"); pgw.wait_for_timeout(2500); loud = 0
+            for _ in range(25): pgw.wait_for_timeout(120); loud = max(loud, pgw.evaluate(LEVEL))
+            check("makes sound even if the worker timer never ticks", loud > 0.01); pgw.click("#st-play"); pgw.close()
             pg, errors = studio(1366, 768)
             colours = pg.eval_on_selector_all(".st-h", "a=>a.map(e=>e.style.getPropertyValue('--tc'))")
             check("starter tracks have different colours", len(set(colours)) == 3)

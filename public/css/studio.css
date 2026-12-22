@@ -206,3 +206,5 @@
 .st-pair[hidden] { display: none; }
 .st-pv { min-width: 36px; min-height: 36px; border: 0; border-radius: 8px; background: var(--s-p2); color: var(--s-acc); cursor: pointer; }
 .st-secbar select { min-height: 32px; border-radius: 8px; border: 1px solid var(--s-line); background: var(--s-bg); color: var(--s-ink); font: inherit; font-size: 12px; }
+
+@media (min-width: 641px) and (max-height: 520px) { .st-panel { height: 58vh; } }

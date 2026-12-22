@@ -6406,7 +6406,8 @@ function gdQuiz() {
     try {
       if (!stWorker) { stWorker = new Worker("tick-worker.js"); stWorker.onmessage = stTick; stWorker.onerror = function () { stWorker = false; if (ST.playing) stTimerStart(); }; }
     } catch (e) { stWorker = false; }
-    if (stWorker) stWorker.postMessage(25); else ST.timer = setInterval(stTick, 25);
+    if (stWorker) stWorker.postMessage(25);
+    ST.timer = setInterval(stTick, 25); /* backup: some browsers and app wrappers never deliver worker timers */
   }
   function stTimerStop() { clearInterval(ST.timer); if (stWorker) stWorker.postMessage(0); }
   function stPlay(from, withRec) {
@@ -8509,7 +8510,7 @@ function stEncodeMp3(buf, kbps, progress) {
       if (t.kind === "drums") { c.fillStyle = "#cfd8d3"; c.fillText(ST_DRUM[m2], 4, y2 + R.h / 2); }
       else {
         var bk = black.indexOf(m2 % 12) >= 0; c.fillStyle = bk ? "#15191a" : "#EDE8D6"; c.fillRect(0, y2, bk ? SR_KW * 0.62 : SR_KW, R.h - 1);
-        if (m2 % 12 === 0) { c.fillStyle = "#333"; c.fillText("C" + (Math.floor(m2 / 12) - 1), SR_KW - 22, y2 + R.h / 2); }
+        if (!bk && R.h >= 12) { c.fillStyle = "#333"; c.fillText(ST_NOTE[m2 % 12] + (m2 % 12 === 0 ? Math.floor(m2 / 12) - 1 : ""), SR_KW - 22, y2 + R.h / 2); }
       }
     }
     var pos = ST.playing ? stPosNow() : ST.pos, px = SR_KW + pos * rz - sx;

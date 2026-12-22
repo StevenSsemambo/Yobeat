@@ -573,7 +573,8 @@
     try {
       if (!stWorker) { stWorker = new Worker("tick-worker.js"); stWorker.onmessage = stTick; stWorker.onerror = function () { stWorker = false; if (ST.playing) stTimerStart(); }; }
     } catch (e) { stWorker = false; }
-    if (stWorker) stWorker.postMessage(25); else ST.timer = setInterval(stTick, 25);
+    if (stWorker) stWorker.postMessage(25);
+    ST.timer = setInterval(stTick, 25); /* backup: some browsers and app wrappers never deliver worker timers */
   }
   function stTimerStop() { clearInterval(ST.timer); if (stWorker) stWorker.postMessage(0); }
   function stPlay(from, withRec) {
