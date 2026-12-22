@@ -90,13 +90,13 @@ GD_TOPICS.push.apply(GD_TOPICS, [
 
   /* ================= sound and recording concepts ================= */
   { id: "au-reverb", t: "What is reverb?", g: "sound", k: "reverb, what is reverb, echo of a room, space, hall sound, wet dry, reverberation, room sound",
-    a: "Reverb is the sound of a space: the countless tiny echoes you hear in a hall or bathroom. A little makes a recording feel natural, a lot makes it dreamy and distant.",
+    a: "Reverb is the sound of a space: the countless tiny echoes you hear in a hall or bathroom. A little makes a recording feel natural, a lot makes it dreamy and distant. Ask me to let you hear the difference and I will play it.",
     s: gdToStudio().concat([{ say: "Reverb is the sound of a room. A little makes things feel natural, a lot makes them dreamy." }, gdStTab("fx", "On the Effects tab, each track has a reverb amount."), { point: ".st-panel", say: "Raise the reverb slider to put the sound in a bigger space. Vocals like some, bass usually likes none." }]) },
-  { id: "au-eq", t: "What is EQ?", g: "sound", k: "eq, equalizer, equaliser, bass treble, boost cut, frequencies, low mid high, tone control, muddy, harsh",
-    a: "EQ is a tone control. It makes the low, middle or high part of a sound louder or quieter. Cut low rumble from voices, cut muddy mids from a crowded mix, and add a little top for sparkle.",
+  { id: "au-eq", t: "What is EQ?", g: "sound", k: "what does an eq do, what does eq do to a sound, what is an equalizer for, eq, equalizer, equaliser, bass treble, boost cut, frequencies, low mid high, tone control, muddy, harsh",
+    a: "EQ is a tone control. It makes the low, middle or high part of a sound louder or quieter. Cut low rumble from voices, cut muddy mids from a crowded mix, and add a little top for sparkle. Ask me to let you hear the difference and I will play it.",
     s: gdToStudio().concat([gdStTab("fx", "EQ is on the Effects tab."), { point: ".st-panel", say: "Low is the rumble and warmth, mid is the body, high is the air and sparkle. Lowering one that's too much is usually better than raising the others." }]) },
   { id: "au-compression", t: "What is a compressor?", g: "sound", k: "compressor, compression, evens out volume, dynamics processor, squash, limiter, loud and quiet parts, glue, punch",
-    a: "A compressor turns down the loudest parts so loud and quiet parts sit closer together. That makes a voice steady and a drum punchy. A limiter is a very strict compressor that stops the whole song from distorting.",
+    a: "A compressor turns down the loudest parts so loud and quiet parts sit closer together. That makes a voice steady and a drum punchy. A limiter is a very strict compressor that stops the whole song from distorting. Ask me to let you hear the difference and I will play it.",
     s: gdToStudio().concat([gdStTab("fx", "The compressor is on the Effects tab."), { point: ".st-panel", say: "More compression makes the volume more even. It's great on vocals and bass. Use the Master effects for a limiter on the whole song." }]) },
   { id: "au-pan", t: "What is panning?", g: "sound", k: "pan, panning, left right, stereo, stereo image, wide, centre, balance left right",
     a: "Panning places a sound between your left and right ears. Put the kick, bass and vocal in the centre and spread guitars, keys and percussion to the sides to make room for everything.",
@@ -224,10 +224,10 @@ function gdSetPace(p) {
   GD.pace = p; var b = document.getElementById("gd-pace"); if (b) b.textContent = "Speed " + (p < 1.2 ? "1x" : p < 2 ? "0.6x" : "0.4x");
 }
 var GD_TABNAME = { edit: "Edit", mixer: "Mixer", fx: "Effects", keys: "Keyboard", rec: "Record", chords: "Chords", loops: "Loops", auto: "Automate", pitch: "Voice" };
-var GD_CTX_TAB = { edit: ["studio-edit", "studio-snap", "au-quantize"], mixer: ["studio-mixer", "studio-bus", "au-pan"], fx: ["studio-fx", "studio-presets", "au-reverb"], keys: ["studio-keyboard", "studio-pads"], rec: ["studio-record", "studio-punch", "au-latency"], chords: ["studio-chords", "studio-feel", "th-progression"], loops: ["studio-loops", "studio-make-song"], auto: ["studio-auto", "studio-autowrite"], pitch: ["studio-voice", "au-autotune"] };
+var GD_CTX_TAB = { edit: ["studio-edit", "studio-snap", "au-quantize"], mixer: ["studio-mixer", "diff-comp", "studio-bus"], fx: ["studio-fx", "diff-reverb", "diff-eq"], keys: ["studio-keyboard", "studio-pads"], rec: ["studio-record", "studio-punch", "au-latency"], chords: ["studio-chords", "diff-arp", "diff-prog"], loops: ["studio-loops", "recipes", "studio-make-song"], auto: ["studio-auto", "studio-autowrite"], pitch: ["studio-voice", "au-autotune"] };
 function gdContext() {
   var lessonOn = typeof LS !== "undefined" && LS.on;
-  if (typeof SU !== "undefined" && SU.open) return { id: "studio", label: "the Studio" + (GD_TABNAME[SU.tab] ? ", " + GD_TABNAME[SU.tab] + " tab" : ""), ids: (GD_CTX_TAB[SU.tab] || ["studio-intro", "studio-make-song", "studio-export"]).slice(0, 3) };
+  if (typeof SU !== "undefined" && SU.open) return { id: "studio", label: "the Studio" + (GD_TABNAME[SU.tab] ? ", " + GD_TABNAME[SU.tab] + " tab" : ""), ids: (GD_CTX_TAB[SU.tab] || ["studio-intro", "recipes", "diffs"]).slice(0, 3) };
   if (lessonOn) return { id: "lesson", label: "a lesson", ids: ["lesson-practice", "th-practice", "beat"] };
   if (PL.open && PL.mode === "guitar") return { id: "guitar", label: "the guitar", ids: ["guitar-basics", "guitar-chords", "beat"] };
   if (PL.open) return { id: "piano", label: "the piano", ids: ["piano-basics", "piano-options", "th-chord"] };
