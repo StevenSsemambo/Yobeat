@@ -292,7 +292,7 @@
       ["Audio (voice or recording)", function () { sAddTrack("audio"); }], ["Grand piano", function () { sAddTrack("piano"); }], ["Guitar", function () { sAddTrack("guitar"); }],
       ["E-piano", function () { sAddTrack("keys"); }], ["Bass", function () { sAddTrack("bass"); }], ["Drums", function () { sAddTrack("drums"); }],
       ["Strings pad", function () { sAddTrack("pad"); }], ["Synth lead", function () { sAddTrack("lead"); }], ["Organ", function () { sAddTrack("organ"); }], ["Marimba pluck", function () { sAddTrack("pluck"); }], ["808 sub bass", function () { sAddTrack("sub"); }],
-      ["Import an audio file...", sImport]
+      ["Sampler (your own sound)", function () { sAddTrack("sampler"); }], ["Import an audio file...", sImport]
     ]);
   }
   function sTrackMenu(t, anchor) {
@@ -576,7 +576,7 @@
     else if (!t) p.appendChild(sEl("p", "st-hint", "Add a track to start."));
     else if (t.kind === "audio") sClipTools(p, t);
     else if (t.kind === "drums" && sDrumMode() === "steps") sSteps(p, t);
-    else { if (t.kind === "drums") sDrumSwitch(p); sRoll(p, t); }
+    else { if (t.kind === "drums") sDrumSwitch(p); if (t.kind === "sampler") sSamplerBar(p, t); sRoll(p, t); }
   }
   function sSlider(label, val, min, max, step, on, fmt) {
     var w = sEl("label", "st-sl"), v = sEl("b", "", fmt ? fmt(val) : String(val)), i = sEl("input"); i.type = "range"; i.min = min; i.max = max; i.step = step; i.value = val;

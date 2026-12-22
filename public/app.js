@@ -6014,7 +6014,8 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
     audio: { n: "Audio", inst: null }, piano: { n: "Grand piano", inst: "piano" }, guitar: { n: "Guitar", inst: "guitar" },
     keys: { n: "E-piano", inst: "keys" }, bass: { n: "Bass", inst: null }, drums: { n: "Drums", inst: null },
     pad: { n: "Strings pad", inst: null, syn: "pad" }, lead: { n: "Synth lead", inst: null, syn: "lead" }, organ: { n: "Organ", inst: null, syn: "organ" },
-    pluck: { n: "Marimba pluck", inst: null, syn: "pluck" }, sub: { n: "808 sub bass", inst: null, syn: "sub" }
+    pluck: { n: "Marimba pluck", inst: null, syn: "pluck" }, sub: { n: "808 sub bass", inst: null, syn: "sub" },
+    sampler: { n: "Sampler", inst: null, smp: true }
   };
   var ST_DRUM = ["Kick", "Snare", "Closed hat", "Open hat", "Tom", "Crash", "Clap", "Shaker"];
   var ST_SCALES = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10], pent: [0, 2, 4, 7, 9], blues: [0, 3, 5, 6, 7, 10], chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] };
@@ -6070,7 +6071,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
     if (!ST.proj) return Promise.resolve();
     ST.proj.saved = Date.now();
     var p = JSON.parse(JSON.stringify(ST.proj)), ids = {}, bufs = ST.abuf;
-    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { ids[id] = 1; }); }); });
+    p.tracks.forEach(function (t) { stTrackBufs(t).forEach(function (id) { ids[id] = 1; }); });
     return stTx("projects", "readwrite", function (s) { return s.put(p); }).then(function () {
       return Promise.all(Object.keys(ids).map(function (k) {
         var b = bufs[k];
@@ -6101,7 +6102,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
     stStop();
     ST.proj = p; ST.sel = p.tracks.length ? p.tracks[0].id : null; ST.pos = 0; ST.undo = []; ST.redo = []; ST.abuf = {};
     var need = [];
-    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { if (need.indexOf(id) < 0) need.push(id); }); }); });
+    p.tracks.forEach(function (t) { stTrackBufs(t).forEach(function (id) { if (need.indexOf(id) < 0) need.push(id); }); });
     return Promise.all(need.map(function (k) {
       return stTx("audio", "readonly", function (s) { return s.get(p.id + ":" + k); }).then(function (d) {
         if (!d) return;
@@ -6396,6 +6397,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
     g.gain.value = n.v == null ? 0.8 : n.v; g.connect(ch.in); cur = g;
     if (tr.kind === "drums") { if (n.m === 6 || n.m === 7) { stDrumHit(n.m, t, 1); } else stDrumHit(n.m, t, 1); }
     else if (tr.kind === "bass") return { g: g, h: stBass(n.m, t, len, 1) };
+    else if (tr.kind === "sampler") return { g: g, h: stSamplePlay(tr, n.m, t, len) };
     else if (ST_KINDS[tr.kind].syn) return { g: g, h: stSynth(ST_KINDS[tr.kind].syn, n.m, t, len, 1) };
     else return { g: g, h: (INSTR[ST_KINDS[tr.kind].inst] || INSTR.piano)(midiFreq(n.m), t, len) };
     return { g: g };
@@ -6764,7 +6766,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
   /* live playing: a note sounds for as long as the key is held (or the sustain pedal is down) */
   var stHeld = {}, stPedal = false;
   /* how long each sound may ring while held, and how fast it dies on release (seconds) */
-  var ST_HOLD = { piano: [Infinity, 0.25], guitar: [4, 0.2], keys: [2, 0.2], bass: [8, 0.1], pad: [30, 0.6], lead: [30, 0.16], organ: [30, 0.08], sub: [6, 0.2], pluck: [0.5, 0] };
+  var ST_HOLD = { piano: [Infinity, 0.25], guitar: [4, 0.2], keys: [2, 0.2], bass: [8, 0.1], pad: [30, 0.6], lead: [30, 0.16], organ: [30, 0.08], sub: [6, 0.2], pluck: [0.5, 0], sampler: [60, 0.06] };
   function stLive(m, vel, down) {
     if (!ST.proj) return;
     if (!down) {
@@ -6781,7 +6783,7 @@ GD_TOPICS.push({ id: "diffs", t: "Hear the difference demos", g: "recipes",
     /* a sampled piano note takes "Infinity"; its synth stand-in needs a real number */
     var len = hold ? hold[0] : 0.5; if (len === Infinity && smpNear(m) < 0) len = 4;
     var note = stPlayNote(tr, { m: lane, t: 0, d: len / stSpb(), v: v }, ctx.currentTime + 0.005, ST.chans[tr.id]);
-    stHeld[m] = { key: true, lane: lane, note: note, rel: hold ? hold[1] : 0 };
+    stHeld[m] = { key: true, lane: lane, note: note, rel: tr.kind === "sampler" && !(tr.smp && tr.smp.mode === "gate") ? 0 : hold ? hold[1] : 0 };
     stRecNote(lane, v, true);
     stEmit("live:" + m + ":1");
   }
@@ -7279,7 +7281,7 @@ function stUnzip(buf) {
 }
 function stProjectBlob() {
   var files = [], enc = new TextEncoder(), meta = {}, used = {};
-  ST.proj.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { used[id] = 1; }); }); });
+  ST.proj.tracks.forEach(function (t) { stTrackBufs(t).forEach(function (id) { used[id] = 1; }); });
   Object.keys(used).forEach(function (id) {
     var b = ST.abuf[id]; if (!b) return;
     var ch = b.numberOfChannels, n = b.length, pcm = new Int16Array(n * ch);
@@ -7846,7 +7848,7 @@ function stEncodeMp3(buf, kbps, progress) {
       ["Audio (voice or recording)", function () { sAddTrack("audio"); }], ["Grand piano", function () { sAddTrack("piano"); }], ["Guitar", function () { sAddTrack("guitar"); }],
       ["E-piano", function () { sAddTrack("keys"); }], ["Bass", function () { sAddTrack("bass"); }], ["Drums", function () { sAddTrack("drums"); }],
       ["Strings pad", function () { sAddTrack("pad"); }], ["Synth lead", function () { sAddTrack("lead"); }], ["Organ", function () { sAddTrack("organ"); }], ["Marimba pluck", function () { sAddTrack("pluck"); }], ["808 sub bass", function () { sAddTrack("sub"); }],
-      ["Import an audio file...", sImport]
+      ["Sampler (your own sound)", function () { sAddTrack("sampler"); }], ["Import an audio file...", sImport]
     ]);
   }
   function sTrackMenu(t, anchor) {
@@ -8130,7 +8132,7 @@ function stEncodeMp3(buf, kbps, progress) {
     else if (!t) p.appendChild(sEl("p", "st-hint", "Add a track to start."));
     else if (t.kind === "audio") sClipTools(p, t);
     else if (t.kind === "drums" && sDrumMode() === "steps") sSteps(p, t);
-    else { if (t.kind === "drums") sDrumSwitch(p); sRoll(p, t); }
+    else { if (t.kind === "drums") sDrumSwitch(p); if (t.kind === "sampler") sSamplerBar(p, t); sRoll(p, t); }
   }
   function sSlider(label, val, min, max, step, on, fmt) {
     var w = sEl("label", "st-sl"), v = sEl("b", "", fmt ? fmt(val) : String(val)), i = sEl("input"); i.type = "range"; i.min = min; i.max = max; i.step = step; i.value = val;
@@ -9016,10 +9018,10 @@ function stEncodeMp3(buf, kbps, progress) {
     if (SU.pv) SU.pv.disconnect();
     SU.pv = ctx.createGain(); SU.pv.gain.value = 0.8; SU.pv.connect(ctx.destination); play(SU.pv);
   }
-  function sPrevNotes(kind, notes) {
+  function sPrevNotes(kind, notes, track) {
     sPrev(function (out) {
       var t0 = ctx.currentTime + 0.05, spb = stSpb();
-      notes.forEach(function (n) { stPlayNote({ kind: kind }, n, t0 + n.t * spb, { in: out }); });
+      notes.forEach(function (n) { stPlayNote(track || { kind: kind }, n, t0 + n.t * spb, { in: out }); });
     });
   }
   function sPair(row, chip, play) {
@@ -9029,7 +9031,7 @@ function stEncodeMp3(buf, kbps, progress) {
   function sInstruments(box) {
     var s = sEl("div", "st-tools"), r = sEl("div", "row"); s.appendChild(sEl("h4", "", "Instruments"));
     Object.keys(ST_KINDS).forEach(function (k) {
-      if (k === "audio" || k === "drums") return;
+      if (k === "audio" || k === "drums" || k === "sampler") return;
       var b = sEl("button", "chip", ST_KINDS[k].n);
       b.onclick = function () { stPush(); var t = stNewTrack(k); ST.proj.tracks.push(t); ST.sel = t.id; stRebuild(); sHeads(); sSize(); sPanel(); stChanged(); sToast("Added " + t.name); };
       var low = k === "bass" || k === "sub" ? 36 : 60;
@@ -9041,6 +9043,77 @@ function stEncodeMp3(buf, kbps, progress) {
     var i = el.querySelector("input"), dial = sEl("span", "st-dial");
     function turn() { dial.style.transform = "rotate(" + (-135 + 270 * (i.value - i.min) / (i.max - i.min)) + "deg)"; }
     el.classList.add("st-knob"); el.insertBefore(dial, i); i.addEventListener("input", turn); turn(); return el;
+  }
+
+/* ==== 312-studio-sampler.js ==== */
+  /* ---------- sampler: record or import a sound, then play it as an instrument ----------
+     A sampler track is an ordinary note track (piano roll, blocks, sections, MIDI all work).
+     Its sound is t.smp = { buf, root, mode, name }; each note replays it at the right pitch. */
+  function stTrackBufs(t) { var out = []; t.clips.forEach(function (c) { out = out.concat(stClipBufs(c)); }); if (t.smp && t.smp.buf) out.push(t.smp.buf); return out; }
+  function stSamplePlay(tr, m, t, len) {
+    var smp = tr.smp, buf = smp && ST.abuf[smp.buf]; if (!buf) return {};
+    var src = ctx.createBufferSource(), e = ctx.createGain(); src.buffer = buf; src.playbackRate.value = Math.pow(2, (m - smp.root) / 12);
+    src.connect(e); e.connect(cur); src.start(t);
+    if (smp.mode === "gate") { e.gain.setValueAtTime(1, t + len); e.gain.linearRampToValueAtTime(0, t + len + 0.06); src.stop(t + len + 0.07); }
+    return { off: function (when) { try { src.stop(when); } catch (x) {} } };
+  }
+  /* cut silence from both ends, limit to 12 s and bring the peak to a healthy level */
+  function stSampleTidy(b) {
+    var ch = b.numberOfChannels, n = b.length, sr = b.sampleRate, lo = 0, hi = n - 1, peak = 0, i, c, d;
+    for (c = 0; c < ch; c++) { d = b.getChannelData(c); for (i = 0; i < n; i++) peak = Math.max(peak, Math.abs(d[i])); }
+    if (peak < 1e-4) return null;
+    var thr = peak * 0.03; function loud(i) { for (var k = 0; k < ch; k++) if (Math.abs(b.getChannelData(k)[i]) > thr) return true; return false; }
+    while (lo < n && !loud(lo)) lo++; while (hi > lo && !loud(hi)) hi--;
+    lo = Math.max(0, lo - Math.round(sr * 0.005)); hi = Math.min(n - 1, hi + Math.round(sr * 0.03)); hi = Math.min(hi, lo + sr * 12);
+    var out = ctx.createBuffer(ch, hi - lo + 1, sr), k = 0.9 / peak;
+    for (c = 0; c < ch; c++) { var s = b.getChannelData(c), o = out.getChannelData(c); for (i = 0; i <= hi - lo; i++) o[i] = s[lo + i] * k; }
+    return out;
+  }
+  function sSampleSet(t, buf, name) {
+    var b = stSampleTidy(buf); if (!b) { sToast("That sound is silent. Try again, a little louder."); return; }
+    stPush(); var id = stId(); ST.abuf[id] = b;
+    t.smp = { buf: id, root: t.smp ? t.smp.root : 60, mode: t.smp ? t.smp.mode : "oneshot", name: name };
+    if (/^Sampler( \d+)?$/.test(t.name)) t.name = name.slice(0, 18);
+    sHeads(); sPanel(); stChanged(); sToast("Sample ready. Play it on the keyboard or draw notes.");
+  }
+  function sSampleImport(t) {
+    var inp = sEl("input"); inp.type = "file"; inp.accept = "audio/*";
+    inp.onchange = function () {
+      var f = inp.files[0]; if (!f) return; stEnsure();
+      f.arrayBuffer().then(function (ab) { return new Promise(function (ok, no) { ctx.decodeAudioData(ab, ok, no); }); })
+        .then(function (b) { sSampleSet(t, b, f.name.replace(/\.[^.]+$/, "")); }).catch(function () { sToast("That file could not be read as audio."); });
+    };
+    inp.click();
+  }
+  function sSampleRecord(t, btn) {
+    if (SU.smpRec) { SU.smpRec.stop(); return; }
+    if (!navigator.mediaDevices || !window.MediaRecorder) { sToast("This browser cannot record. Import a file instead."); return; }
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } }).then(function (stream) {
+      var rec = new MediaRecorder(stream), parts = [], secs = 0, tick;
+      rec.ondataavailable = function (e) { if (e.data.size) parts.push(e.data); };
+      rec.onstop = function () {
+        clearInterval(tick); stream.getTracks().forEach(function (x) { x.stop(); }); SU.smpRec = null; btn.textContent = "Record a sound";
+        new Blob(parts).arrayBuffer().then(function (ab) { stEnsure(); return new Promise(function (ok, no) { ctx.decodeAudioData(ab, ok, no); }); })
+          .then(function (b) { sSampleSet(t, b, "My recording"); }).catch(function () { sToast("Could not use that recording."); });
+      };
+      SU.smpRec = rec; rec.start(); btn.textContent = "Stop (0s)";
+      tick = setInterval(function () { secs++; btn.textContent = "Stop (" + secs + "s)"; if (secs >= 8) rec.stop(); }, 1000);
+    }).catch(function () { sToast("Could not open the microphone."); });
+  }
+  function sSamplerBar(p, t) {
+    var bar = sEl("div", "st-sampler"), smp = t.smp, has = smp && ST.abuf[smp.buf];
+    bar.appendChild(sEl("b", "", has ? "Sample: " + smp.name + " (" + ST.abuf[smp.buf].duration.toFixed(1) + " s)" : "No sound yet. Record one or import a file."));
+    var rec = sEl("button", "stb sm wd", "Record a sound"); rec.onclick = function () { sSampleRecord(t, rec); }; bar.appendChild(rec);
+    var imp = sEl("button", "stb sm wd", "Import a file"); imp.onclick = function () { sSampleImport(t); }; bar.appendChild(imp);
+    if (has) {
+      var pv = sEl("button", "stb sm wd", "\u25b6 Hear it"); pv.onclick = function () { sPrevNotes("sampler", [{ m: smp.root, t: 0, d: 2, v: 0.9 }], t); }; bar.appendChild(pv);
+      var md = sEl("button", "stb sm wd", smp.mode === "gate" ? "Plays while held" : "Plays in full"); md.title = "Play the whole sound each time, or stop it when the note ends";
+      md.onclick = function () { stPush(); smp.mode = smp.mode === "gate" ? "oneshot" : "gate"; stChanged(); sPanel(); }; bar.appendChild(md);
+      var rt = sEl("select"); rt.setAttribute("aria-label", "Original pitch of the sound");
+      for (var m = 36; m <= 84; m++) { var o = sEl("option", "", "Pitch " + ST_NOTE[m % 12] + (Math.floor(m / 12) - 1)); o.value = m; rt.appendChild(o); }
+      rt.value = smp.root; rt.onchange = function () { stPush(); smp.root = Number(rt.value); stChanged(); }; bar.appendChild(rt);
+    }
+    p.appendChild(bar);
   }
 
 /* ==== 900-init.js ==== */

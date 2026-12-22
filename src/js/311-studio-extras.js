@@ -38,10 +38,10 @@
     if (SU.pv) SU.pv.disconnect();
     SU.pv = ctx.createGain(); SU.pv.gain.value = 0.8; SU.pv.connect(ctx.destination); play(SU.pv);
   }
-  function sPrevNotes(kind, notes) {
+  function sPrevNotes(kind, notes, track) {
     sPrev(function (out) {
       var t0 = ctx.currentTime + 0.05, spb = stSpb();
-      notes.forEach(function (n) { stPlayNote({ kind: kind }, n, t0 + n.t * spb, { in: out }); });
+      notes.forEach(function (n) { stPlayNote(track || { kind: kind }, n, t0 + n.t * spb, { in: out }); });
     });
   }
   function sPair(row, chip, play) {
@@ -51,7 +51,7 @@
   function sInstruments(box) {
     var s = sEl("div", "st-tools"), r = sEl("div", "row"); s.appendChild(sEl("h4", "", "Instruments"));
     Object.keys(ST_KINDS).forEach(function (k) {
-      if (k === "audio" || k === "drums") return;
+      if (k === "audio" || k === "drums" || k === "sampler") return;
       var b = sEl("button", "chip", ST_KINDS[k].n);
       b.onclick = function () { stPush(); var t = stNewTrack(k); ST.proj.tracks.push(t); ST.sel = t.id; stRebuild(); sHeads(); sSize(); sPanel(); stChanged(); sToast("Added " + t.name); };
       var low = k === "bass" || k === "sub" ? 36 : 60;

@@ -13,7 +13,8 @@
     audio: { n: "Audio", inst: null }, piano: { n: "Grand piano", inst: "piano" }, guitar: { n: "Guitar", inst: "guitar" },
     keys: { n: "E-piano", inst: "keys" }, bass: { n: "Bass", inst: null }, drums: { n: "Drums", inst: null },
     pad: { n: "Strings pad", inst: null, syn: "pad" }, lead: { n: "Synth lead", inst: null, syn: "lead" }, organ: { n: "Organ", inst: null, syn: "organ" },
-    pluck: { n: "Marimba pluck", inst: null, syn: "pluck" }, sub: { n: "808 sub bass", inst: null, syn: "sub" }
+    pluck: { n: "Marimba pluck", inst: null, syn: "pluck" }, sub: { n: "808 sub bass", inst: null, syn: "sub" },
+    sampler: { n: "Sampler", inst: null, smp: true }
   };
   var ST_DRUM = ["Kick", "Snare", "Closed hat", "Open hat", "Tom", "Crash", "Clap", "Shaker"];
   var ST_SCALES = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10], pent: [0, 2, 4, 7, 9], blues: [0, 3, 5, 6, 7, 10], chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] };
@@ -69,7 +70,7 @@
     if (!ST.proj) return Promise.resolve();
     ST.proj.saved = Date.now();
     var p = JSON.parse(JSON.stringify(ST.proj)), ids = {}, bufs = ST.abuf;
-    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { ids[id] = 1; }); }); });
+    p.tracks.forEach(function (t) { stTrackBufs(t).forEach(function (id) { ids[id] = 1; }); });
     return stTx("projects", "readwrite", function (s) { return s.put(p); }).then(function () {
       return Promise.all(Object.keys(ids).map(function (k) {
         var b = bufs[k];
@@ -100,7 +101,7 @@
     stStop();
     ST.proj = p; ST.sel = p.tracks.length ? p.tracks[0].id : null; ST.pos = 0; ST.undo = []; ST.redo = []; ST.abuf = {};
     var need = [];
-    p.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { if (need.indexOf(id) < 0) need.push(id); }); }); });
+    p.tracks.forEach(function (t) { stTrackBufs(t).forEach(function (id) { if (need.indexOf(id) < 0) need.push(id); }); });
     return Promise.all(need.map(function (k) {
       return stTx("audio", "readonly", function (s) { return s.get(p.id + ":" + k); }).then(function (d) {
         if (!d) return;
@@ -395,6 +396,7 @@
     g.gain.value = n.v == null ? 0.8 : n.v; g.connect(ch.in); cur = g;
     if (tr.kind === "drums") { if (n.m === 6 || n.m === 7) { stDrumHit(n.m, t, 1); } else stDrumHit(n.m, t, 1); }
     else if (tr.kind === "bass") return { g: g, h: stBass(n.m, t, len, 1) };
+    else if (tr.kind === "sampler") return { g: g, h: stSamplePlay(tr, n.m, t, len) };
     else if (ST_KINDS[tr.kind].syn) return { g: g, h: stSynth(ST_KINDS[tr.kind].syn, n.m, t, len, 1) };
     else return { g: g, h: (INSTR[ST_KINDS[tr.kind].inst] || INSTR.piano)(midiFreq(n.m), t, len) };
     return { g: g };
@@ -763,7 +765,7 @@
   /* live playing: a note sounds for as long as the key is held (or the sustain pedal is down) */
   var stHeld = {}, stPedal = false;
   /* how long each sound may ring while held, and how fast it dies on release (seconds) */
-  var ST_HOLD = { piano: [Infinity, 0.25], guitar: [4, 0.2], keys: [2, 0.2], bass: [8, 0.1], pad: [30, 0.6], lead: [30, 0.16], organ: [30, 0.08], sub: [6, 0.2], pluck: [0.5, 0] };
+  var ST_HOLD = { piano: [Infinity, 0.25], guitar: [4, 0.2], keys: [2, 0.2], bass: [8, 0.1], pad: [30, 0.6], lead: [30, 0.16], organ: [30, 0.08], sub: [6, 0.2], pluck: [0.5, 0], sampler: [60, 0.06] };
   function stLive(m, vel, down) {
     if (!ST.proj) return;
     if (!down) {
@@ -780,7 +782,7 @@
     /* a sampled piano note takes "Infinity"; its synth stand-in needs a real number */
     var len = hold ? hold[0] : 0.5; if (len === Infinity && smpNear(m) < 0) len = 4;
     var note = stPlayNote(tr, { m: lane, t: 0, d: len / stSpb(), v: v }, ctx.currentTime + 0.005, ST.chans[tr.id]);
-    stHeld[m] = { key: true, lane: lane, note: note, rel: hold ? hold[1] : 0 };
+    stHeld[m] = { key: true, lane: lane, note: note, rel: tr.kind === "sampler" && !(tr.smp && tr.smp.mode === "gate") ? 0 : hold ? hold[1] : 0 };
     stRecNote(lane, v, true);
     stEmit("live:" + m + ":1");
   }

@@ -234,6 +234,35 @@ try:
                 ok(r.target.result[0].tracks[1].blocks.map(b => b.start).sort((a, b) => a - b)); }; })""")
             check("phone: a finger drags the selected block", len(starts) == 1 and starts[0] < 16)
             check("no page errors on phone", not errors)
+        if want("sampler"):
+            pg, errors = studio(1366, 768)
+            import math, struct, wave, tempfile
+            tone = os.path.join(tempfile.gettempdir(), "pluck.wav")
+            with wave.open(tone, "wb") as w:   # half a second of silence, then a decaying 330 Hz tone
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(44100)
+                w.writeframes(b"".join(struct.pack("<h", 0 if i < 22050 else int(12000 * math.exp(-(i - 22050) / 30000) * math.sin(2 * math.pi * 330 * i / 44100))) for i in range(44100 * 2)))
+            pg.click(".st-add"); pg.click("#st-menu >> text=Sampler (your own sound)"); pg.wait_for_timeout(400)
+            check("sampler asks for a sound first", "No sound yet" in pg.inner_text(".st-sampler"))
+            pg.keyboard.press("z"); pg.wait_for_timeout(200); pg.keyboard.up("z")
+            with pg.expect_file_chooser() as fc: pg.click(".st-sampler button:has-text(\"Import a file\")")
+            fc.value.set_files(tone); pg.wait_for_timeout(1500)
+            check("imported sound shows with silence trimmed", "Sample: pluck (1.5 s)" in pg.inner_text(".st-sampler") or "Sample: pluck (1.4 s)" in pg.inner_text(".st-sampler"))
+            pg.evaluate("document.activeElement.blur()"); pg.keyboard.down("z"); loud = 0
+            for _ in range(10): pg.wait_for_timeout(100); loud = max(loud, pg.evaluate(LEVEL))
+            pg.keyboard.up("z"); check("a key plays the sample", loud > 0.01)
+            pg.wait_for_timeout(2300)
+            pg.evaluate("() => { window.__starts = 0; const f = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { window.__starts++; return f.apply(this, a); }; }")
+            pg.click(".st-sampler button:has-text(\"Hear it\")"); pg.wait_for_timeout(500); loud = pg.evaluate("window.__starts") and 1
+            check("Hear it plays the sample", loud == 1)
+            pg.wait_for_timeout(2000)
+            pg.reload(); pg.wait_for_timeout(1500); pg.evaluate("document.getElementById('open-studio').click()"); pg.wait_for_timeout(2500)
+            kept = pg.evaluate("""() => new Promise(ok => { indexedDB.open('yobeat-studio').onsuccess = e => { const db = e.target.result;
+              db.transaction('projects').objectStore('projects').getAll().onsuccess = r => {
+                const p = r.target.result.sort((a, b) => b.saved - a.saved)[0], t = p.tracks.find(t => t.smp);
+                db.transaction('audio').objectStore('audio').getAllKeys().onsuccess = k => ok(!!t && k.target.result.includes(p.id + ':' + t.smp.buf)); }; }; })""")
+            check("the sample survives a restart and cleanup", kept)
+            check("no page errors with the sampler", not errors)
+
         b.close()
 finally:
     srv.kill()

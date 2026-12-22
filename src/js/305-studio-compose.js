@@ -241,7 +241,7 @@ function stUnzip(buf) {
 }
 function stProjectBlob() {
   var files = [], enc = new TextEncoder(), meta = {}, used = {};
-  ST.proj.tracks.forEach(function (t) { t.clips.forEach(function (c) { stClipBufs(c).forEach(function (id) { used[id] = 1; }); }); });
+  ST.proj.tracks.forEach(function (t) { stTrackBufs(t).forEach(function (id) { used[id] = 1; }); });
   Object.keys(used).forEach(function (id) {
     var b = ST.abuf[id]; if (!b) return;
     var ch = b.numberOfChannels, n = b.length, pcm = new Int16Array(n * ch);
