@@ -35,13 +35,13 @@ var ST_PROGS = {
 };
 /* put a progression into the chord track, one chord per bar (or two per bar) from a start bar */
 function stSetProgression(degs, perBar, sevenths) {
-  var dc = stDiatonicChords(ST.proj.key, ST.proj.scale, sevenths), list = stChords(), total = ST.proj.bars * 4, step = perBar === 2 ? 2 : 4, t = 0, i = 0;
+  var dc = stDiatonicChords(ST.proj.key, ST.proj.scale, sevenths), list = stChords(), total = ST.proj.bars * stBpb(), step = perBar === 2 ? stBpb() / 2 : stBpb(), t = 0, i = 0;
   list.length = 0;
   while (t < total) { var c = dc[degs[i % degs.length]]; list.push({ t: t, root: c.root, q: c.q }); t += step * (degs.length * step <= 8 && perBar !== 2 ? 1 : 1); i++; }
   return list;
 }
 function stChordSpans() {
-  var list = stChords().slice().sort(function (a, b) { return a.t - b.t; }), total = ST.proj.bars * 4;
+  var list = stChords().slice().sort(function (a, b) { return a.t - b.t; }), total = ST.proj.bars * stBpb();
   return list.map(function (c, i) { var end = i + 1 < list.length ? list[i + 1].t : total; return { t: c.t, d: Math.max(0, end - c.t), root: c.root, q: c.q }; }).filter(function (s) { return s.d > 0; });
 }
 function stVoicing(root, q, lowest) {
@@ -60,8 +60,8 @@ function stGenerate(tr, style) {
   function emit(t, m, d, v) { out.push({ id: stId(), m: m, t: Math.round(t * 1000) / 1000, d: Math.max(0.06, Math.round(d * 1000) / 1000), v: v }); }
   spans.forEach(function (sp, si) {
     var next = spans[(si + 1) % spans.length], ch = stVoicing(sp.root, sp.q, 55), r = stBassNote(sp.root, 33), fifth = r + 7, third = r + (ST_Q[sp.q].iv[1]);
-    for (var bar = 0; bar * 4 < sp.d - 1e-6; bar++) {
-      var t0 = sp.t + bar * 4, room = Math.min(4, sp.d - bar * 4);
+    for (var bar = 0; bar * stBpb() < sp.d - 1e-6; bar++) {
+      var t0 = sp.t + bar * stBpb(), room = Math.min(stBpb(), sp.d - bar * stBpb());
       function at(off, m, d, v) { if (off < room - 1e-6) emit(t0 + off, m, Math.min(d, room - off), v); }
       if (bass) {
         if (style === "roots") at(0, r, room * 0.95, 0.85);

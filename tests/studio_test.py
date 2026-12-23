@@ -314,6 +314,29 @@ try:
             check("undo works on the feel sliders", pg.locator(".st-feel label", has_text="Humanise").locator("input").input_value() == "0")
             check("no page errors with feel", not errors)
 
+        if want("sig"):
+            pg, errors = studio(1366, 768)
+            pg.evaluate("() => { window.__clk = []; const f = OscillatorNode.prototype.start; OscillatorNode.prototype.start = function (t, ...a) { const hz = this.frequency.value; if (hz === 1600 || hz === 1100) window.__clk.push([t, hz]); return f.call(this, t, ...a); }; }")
+            pg.select_option("#st-sig", "3/4"); pg.wait_for_timeout(500)
+            pg.click("#st-rew"); pg.click("#st-play"); pg.wait_for_timeout(4200); pg.click("#st-play")
+            clk = pg.evaluate("window.__clk"); gaps = [i for i, c in enumerate(clk) if c[1] == 1600]
+            check("click accents the first beat of every 3-beat bar", len(gaps) >= 2 and all(b - a == 3 for a, b in zip(gaps, gaps[1:])))
+            def song():
+                pg.wait_for_timeout(1900)
+                return pg.evaluate("""() => new Promise(ok => { indexedDB.open('yobeat-studio').onsuccess = e => {
+                  e.target.result.transaction('projects').objectStore('projects').getAll().onsuccess = r => {
+                    const p = r.target.result.sort((a, b) => b.saved - a.saved)[0];
+                    ok([p.sig, p.bars, p.tracks[1].notes.map(n => [n.t, n.m]).sort((a, b) => a[0] - b[0] || a[1] - b[1])]); }; }; })""")
+            before = song()
+            check("the song keeps its length and remembers 3/4", before[0] == [3, 4] and before[1] == 11)
+            pg.click(".st-secbtn"); box = pg.locator("#st-cv").bounding_box(); pg.mouse.click(box["x"] + 3 * 48 + 40, box["y"] + 12)   # bar 2 is beats 3-6
+            pg.click("[data-sec=copy]"); after = song()
+            inbar = lambda s, i: [[round(t - i * 3, 3), m] for t, m in s[2] if i * 3 <= t < i * 3 + 3]
+            check("repeating a bar adds exactly one 3-beat bar", after[1] == before[1] + 1 and inbar(after, 2) == inbar(before, 1) and inbar(after, 1) == inbar(before, 1))
+            pg.click("#st-undo"); pg.select_option("#st-sig", "4/4"); pg.wait_for_timeout(300)
+            check("switching back to 4/4 works", song()[0] == [4, 4])
+            check("no page errors with time signatures", not errors)
+
         b.close()
 finally:
     srv.kill()

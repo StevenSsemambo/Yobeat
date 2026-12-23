@@ -21,10 +21,10 @@
   }
   /* op: "copy" (insert a repeat after), "del" (remove and close the gap), "left" / "right" (swap with the neighbour) */
   function stSection(op, a, b) {
-    var L = b - a, end = ST.proj.bars * 4;
+    var L = b - a, end = ST.proj.bars * stBpb();
     if (op === "left" && a < L) return null;
     if (op === "right" && b >= end) return null;
-    if (op === "copy" && (end + L) / 4 > 128) return null;
+    if (op === "copy" && (end + L) / stBpb() > 128) return null;
     stSectionCut(a); stSectionCut(b);
     if (op === "left") stSectionCut(a - L);
     if (op === "right") stSectionCut(b + L);
@@ -52,9 +52,9 @@
     });
     ST.proj.chords = remap(stChords(), "t");
     ST.proj.marks = remap(ST.proj.marks, "t");
-    if (op === "copy") ST.proj.bars += L / 4;
-    if (op === "del") ST.proj.bars = Math.max(1, ST.proj.bars - L / 4);
-    if (op === "right") ST.proj.bars = Math.max(ST.proj.bars, (b + L) / 4);
+    if (op === "copy") ST.proj.bars += L / stBpb();
+    if (op === "del") ST.proj.bars = Math.max(1, ST.proj.bars - L / stBpb());
+    if (op === "right") ST.proj.bars = Math.max(ST.proj.bars, (b + L) / stBpb());
     return op === "copy" ? [b, b + L] : op === "left" ? [a - L, a] : op === "right" ? [a + L, b + L] : [];
   }
   function sSectionDo(op) {
@@ -65,13 +65,13 @@
     if (!r) { sToast(op === "copy" ? "The song is at its longest." : "There is nothing on that side to swap with."); return; }
     stCommit(before);
     SU.sec = r.length ? r : null; SU.selBlk = null; SU.selClip = null; SU.selNotes = {};
-    ST.pos = Math.min(ST.pos, ST.proj.bars * 4); stRebuild(); sSize(); sPanel(); sSectionBar(); sNeed();
+    ST.pos = Math.min(ST.pos, ST.proj.bars * stBpb()); stRebuild(); sSize(); sPanel(); sSectionBar(); sNeed();
   }
   function sSectionBar() {
     var bar = sQ(".st-secbar");
     bar.hidden = !SU.secOn;
     var btn = sQ(".st-secbtn"); if (btn) btn.setAttribute("aria-pressed", SU.secOn ? "true" : "false");
-    bar.querySelector("b").textContent = !SU.sec ? "Drag along the bar numbers" : SU.sec[1] - SU.sec[0] === 4 ? "Bar " + (SU.sec[0] / 4 + 1) : "Bars " + (SU.sec[0] / 4 + 1) + "\u2013" + SU.sec[1] / 4;
+    bar.querySelector("b").textContent = !SU.sec ? "Drag along the bar numbers" : SU.sec[1] - SU.sec[0] === stBpb() ? "Bar " + (SU.sec[0] / stBpb() + 1) : "Bars " + (SU.sec[0] / stBpb() + 1) + "\u2013" + SU.sec[1] / stBpb();
   }
   function sSectionToggle() { SU.secOn = !SU.secOn; SU.sec = null; sSectionBar(); sSize(); sNeed(); }
   function sSectionBuild() {

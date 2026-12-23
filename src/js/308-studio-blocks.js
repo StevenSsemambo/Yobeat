@@ -12,11 +12,11 @@
     t.notes.filter(function (n) { return !list.some(function (b) { return stInBlock(n, b); }); })
       .sort(function (a, b) { return a.t - b.t; })
       .forEach(function (n) {
-        var bar = Math.max(0, Math.floor(n.t / 4) * 4), last = list.filter(function (b) { return stInBlock(n, b); })[0];
+        var bar = Math.max(0, Math.floor(n.t / stBpb()) * stBpb()), last = list.filter(function (b) { return stInBlock(n, b); })[0];
         if (last) return;
-        var prev = list.filter(function (b) { return b.auto && b.start <= bar && bar < b.start + 16 && b.start + b.len >= bar; })[0];
-        if (prev && stBlockFree(t, prev.start, bar + 4 - prev.start, prev)) { prev.len = bar + 4 - prev.start; return; }
-        var start = bar, end = bar + 4;
+        var prev = list.filter(function (b) { return b.auto && b.start <= bar && bar < b.start + 4 * stBpb() && b.start + b.len >= bar; })[0];
+        if (prev && stBlockFree(t, prev.start, bar + stBpb() - prev.start, prev)) { prev.len = bar + stBpb() - prev.start; return; }
+        var start = bar, end = bar + stBpb();
         list.forEach(function (b) { if (b.start + b.len <= n.t + 1e-6) start = Math.max(start, b.start + b.len); else if (b.start > n.t) end = Math.min(end, b.start); });
         list.push({ id: stId(), start: start, len: end - start, auto: true });
       });
@@ -30,12 +30,12 @@
   }
   function stBlockCopy(t, b) {
     var at = b.start + b.len;
-    while (!stBlockFree(t, at, b.len)) at += 4;
-    if (Math.ceil((at + b.len) / 4) > 128) return null;
+    while (!stBlockFree(t, at, b.len)) at += stBpb();
+    if (Math.ceil((at + b.len) / stBpb()) > 128) return null;
     var notes = stBlockNotes(t, b).map(function (n) { return { id: stId(), m: n.m, t: n.t + at - b.start, d: n.d, v: n.v }; });
     var c = { id: stId(), start: at, len: b.len };
     delete b.auto; t.blocks.push(c); t.notes = t.notes.concat(notes);
-    ST.proj.bars = Math.max(ST.proj.bars, Math.ceil((at + b.len) / 4));
+    ST.proj.bars = Math.max(ST.proj.bars, Math.ceil((at + b.len) / stBpb()));
     return c;
   }
   function stBlockSplit(t, b, at) {

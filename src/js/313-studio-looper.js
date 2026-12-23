@@ -42,7 +42,7 @@
     if (ST.looper) {
       if (ST.playing) stStop(true);
       var lr = ST.loop && ST.loopA != null && ST.loopB > ST.loopA;
-      if (!lr) { ST.loopA = Math.floor(ST.pos / 4) * 4; ST.loopB = ST.loopA + 8; if (ST.loopB > ST.proj.bars * 4) ST.proj.bars = ST.loopB / 4; }
+      if (!lr) { ST.loopA = Math.floor(ST.pos / stBpb()) * stBpb(); ST.loopB = ST.loopA + 2 * stBpb(); if (ST.loopB > ST.proj.bars * stBpb()) ST.proj.bars = ST.loopB / stBpb(); }
       ST.loop = true; ST.count = true; sSize();
       sToast("Looper on: arm a track, press record, and play over the loop. Each lap is a layer.");
     }

@@ -9,12 +9,12 @@
     p.appendChild(row); return row;
   }
   function sSteps(p, t) {
-    var cols = window.innerWidth <= 640 ? 8 : 16, len = cols * 0.25, pages = Math.ceil(ST.proj.bars * 4 / len);
+    var cols = window.innerWidth <= 640 ? 8 : 16, len = cols * 0.25, pages = Math.ceil(ST.proj.bars * stBpb() / len);
     var page = SU.step = Math.max(0, Math.min(pages - 1, SU.step || 0)), from = page * len, row = sDrumSwitch(p);
     [["\u2039", -1], ["\u203a", 1]].forEach(function (x, i) {
       var b = sEl("button", "stb sm", x[0]); b.setAttribute("aria-label", i ? "Next steps" : "Earlier steps"); b.onclick = function () { SU.step += x[1]; sPanel(); }; row.appendChild(b);
     });
-    row.appendChild(sEl("span", "", "Bar " + (Math.floor(from / 4) + 1) + (len < 4 ? ", beats " + (from % 4 + 1) + "\u2013" + (from % 4 + len) : "")));
+    row.appendChild(sEl("span", "", "Bar " + (Math.floor(from / stBpb()) + 1) + (len < stBpb() ? ", beats " + (from % stBpb() + 1) + "\u2013" + (from % stBpb() + len) : "")));
     var grid = sEl("div", "st-steps"); grid.style.setProperty("--cols", cols);
     ST_DRUM.forEach(function (name, lane) {
       grid.appendChild(sEl("span", "", name));
