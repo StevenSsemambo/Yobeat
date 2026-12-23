@@ -337,6 +337,16 @@ try:
             check("switching back to 4/4 works", song()[0] == [4, 4])
             check("no page errors with time signatures", not errors)
 
+        if want("replay"):
+            pg, errors = studio(1366, 768)
+            pg.locator("#st-zoom").evaluate("e => { e.value = 16; e.dispatchEvent(new Event('input')); }"); pg.wait_for_timeout(300)
+            box = pg.locator("#st-cv").bounding_box(); pg.mouse.click(box["x"] + 32.4 * 16, box["y"] + 12)   # park the playhead at the end
+            pg.wait_for_timeout(300); pg.evaluate("document.activeElement.blur()"); pg.click("#st-play"); loud = 0
+            for _ in range(12): pg.wait_for_timeout(250); loud = max(loud, pg.evaluate(LEVEL))
+            bar = int(pg.inner_text("#st-pos").split("\n")[0].split(".")[0]); pg.click("#st-play")
+            check("Play at the end of the song starts again from the beginning", bar <= 3 and loud > 0.3)
+            check("no page errors when replaying", not errors)
+
         b.close()
 finally:
     srv.kill()

@@ -584,6 +584,8 @@
     stEnsure(); if (ST.playing) stStop(true);
     stRebuild();
     var spb = stSpb(), start = from == null ? ST.pos : from;
+    /* after the song has ended the playhead rests at the end: play from the top, not the last sliver */
+    if (!stLoopRange() && !withRec && start >= ST.proj.bars * stBpb() - 0.25) start = 0;
     var pre = withRec && ST.count ? -stBpb() : 0;
     ST.outLat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
     ST.startBeat = start; ST.playing = true;
